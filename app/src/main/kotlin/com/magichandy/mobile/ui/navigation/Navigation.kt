@@ -47,6 +47,10 @@ sealed interface Route {
         override val key: String = "app-settings"
     }
 
+    data object MotionFault : Route {
+        override val key: String = "motion-fault"
+    }
+
     data object Models : Route {
         override val key: String = "models"
     }
@@ -105,6 +109,7 @@ sealed interface Route {
                     Devices,
                     Live,
                     AppSettings,
+                    MotionFault,
                     Models,
                     VoiceSettings,
                     AddServer,

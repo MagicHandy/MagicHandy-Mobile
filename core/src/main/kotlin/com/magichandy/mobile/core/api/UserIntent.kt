@@ -37,6 +37,11 @@ public sealed interface UserIntent {
     /** Resends the message whose reply was interrupted. */
     public data object SendAgain : UserIntent
 
+    /**
+     * Retry the latest failed saved-message read. This action has no device or memory authority.
+     */
+    public data class RetryHistory(public val reply: EntryId) : UserIntent
+
     /** Opens an empty conversation with the selected persona. */
     public data object NewChat : UserIntent
 
@@ -59,6 +64,17 @@ public sealed interface UserIntent {
 
     /** Turns the gentle hold on or off. */
     public data class SetEdge(public val isOn: Boolean) : UserIntent
+
+    /** Ask the current planner for a gentler or faster moving hold. */
+    public data class AdjustHold(public val gentler: Boolean) : UserIntent
+
+    /** Forget the single-use instruction for the next human moving hold. */
+    public data object ClearNextHoldNote : UserIntent
+
+    /**
+     * Save permission for an eligible Autopilot planner to choose Edge or Pause between messages.
+     */
+    public data class AllowAutomaticHolds(public val allowed: Boolean) : UserIntent
 
     /** Adjusts [limit] one step in [direction], within the device's boundaries. */
     public data class StepLimit(public val limit: LimitKind, public val direction: StepDirection) :

@@ -36,6 +36,7 @@ import com.magichandy.mobile.ui.devices.AddDeviceScreen
 import com.magichandy.mobile.ui.devices.DeviceDetailScreen
 import com.magichandy.mobile.ui.devices.DevicesScreen
 import com.magichandy.mobile.ui.live.LiveScreen
+import com.magichandy.mobile.ui.live.MotionFaultScreen
 import com.magichandy.mobile.ui.models.AddServerScreen
 import com.magichandy.mobile.ui.models.ChatGptScreen
 import com.magichandy.mobile.ui.models.ModelExits
@@ -358,6 +359,7 @@ private fun RouteContent(
                 onIntent = onIntent,
                 onOpenChats = { nav.openSheet(SheetPage.Chats) },
                 onOpenLive = { nav.push(Route.Live) },
+                onOpenFault = { nav.push(Route.MotionFault) },
                 onOpenDevices = { nav.selectDestination(Route.Devices) },
                 onOpenSettings = { nav.openSheet(SheetPage.Settings) },
                 onChooseAi = {
@@ -382,6 +384,8 @@ private fun RouteContent(
                 onStepCoyote = calls.stepCoyote,
                 onBack = { nav.pop() },
                 onOpenAutopilotSettings = { nav.openSheet(SheetPage.Autopilot) },
+                onOpenFault = { nav.push(Route.MotionFault) },
+                position = calls.commandedPosition,
             )
         is Route.DeviceDetail -> {
             val device = state.devices.devices.firstOrNull { it.id == route.device }
@@ -412,12 +416,25 @@ private fun RouteContent(
                 onDone = { nav.pop() },
                 origin = addDeviceOrigin(nav.previous),
             )
+        Route.MotionFault ->
+            MotionFaultScreen(
+                state.lastMotionFault,
+                when (nav.previous) {
+                    Route.AppSettings -> stringResource(R.string.back_to_app_settings)
+                    Route.Live ->
+                        stringResource(R.string.back_to_page, stringResource(R.string.live_title))
+                    else -> stringResource(R.string.back_to_chat)
+                },
+            ) {
+                nav.pop()
+            }
         Route.AppSettings ->
             AppSettingsScreen(
                 state = state,
                 system = system,
                 links = rememberSystemLinks(),
                 diagnostics = rememberDiagnosticsShare(calls.diagnosticsReport),
+                onOpenFault = { nav.push(Route.MotionFault) },
                 onIntent = onIntent,
                 onBack = { nav.pop() },
                 onOpenModels = { nav.push(Route.Models) },

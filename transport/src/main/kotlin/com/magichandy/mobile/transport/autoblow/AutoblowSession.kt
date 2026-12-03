@@ -4,6 +4,7 @@ package com.magichandy.mobile.transport.autoblow
 import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.DeviceOutput
 import com.magichandy.mobile.core.api.DeviceSettings
+import com.magichandy.mobile.core.api.Limits
 import com.magichandy.mobile.core.api.Percent
 import com.magichandy.mobile.core.api.Secret
 import com.magichandy.mobile.core.api.UnconfirmedCause
@@ -77,6 +78,7 @@ internal constructor(
     private var stream: Pair<Epoch, Long>? = null
     private var sentUntil = -1L
     private var previous = -1
+    private var tempoRevision: Long = -1
     @Volatile
     override var measuredLatency: Duration? = null
         private set
@@ -141,6 +143,7 @@ internal constructor(
     }
 
     override suspend fun output(slice: OutputSlice, fence: OutputFence): WriteResult {
+        if (slice.frames.isEmpty()) return WriteResult.Stale
         if (!fence.isCurrent()) return WriteResult.Stale
         if (closed.get() || buttonFeedLost.get())
             return if (fence.isCurrent()) WriteResult.Uncertain else WriteResult.Stale
@@ -236,19 +239,27 @@ internal constructor(
         return if (fence.isCurrent()) WriteResult.Accepted else WriteResult.Stale
     }
 
-    private suspend fun tempo(slice: OutputSlice, fence: OutputFence): TempoOutcome {
-        val settings = config() as DeviceSettings.VacuGlide
-        val range = settings.tempoRange
-        val ceiling = minOf(range.last, slice.limits.topSpeed.value, topSpeed())
-        val value =
-            if (slice.tempo.value == 0 || ceiling < range.first) 0
+    override fun nativeTempo(level: Percent, limits: Limits): Percent? {
+        val range = (config() as? DeviceSettings.VacuGlide)?.tempoRange ?: return null
+        val ceiling = minOf(range.last, limits.topSpeed.value, topSpeed())
+        return Percent(
+            if (level.value == 0 || ceiling < range.first) 0
             else
-                (range.first + (slice.tempo.value - 1) * (range.last - range.first) / 99.0)
+                (range.first + (level.value - 1) * (range.last - range.first) / 99.0)
                     .roundToInt()
                     .coerceIn(range.first, ceiling)
+        )
+    }
+
+    private suspend fun tempo(slice: OutputSlice, fence: OutputFence): TempoOutcome {
+        val range = (config() as DeviceSettings.VacuGlide).tempoRange
+        val ceiling = minOf(range.last, slice.limits.topSpeed.value, topSpeed())
+        val value = requireNotNull(nativeTempo(slice.tempo, slice.limits)).value
+        val newHold = slice.holdRevision >= 0 && slice.holdRevision != tempoRevision
         if (
             value == previous ||
-                value != 0 &&
+                !newHold &&
+                    value != 0 &&
                     previous in range.first..ceiling &&
                     ((abs(value - previous) < 2 && value != range.first && value != ceiling) ||
                         slice.atMillis < sentUntil)
@@ -288,6 +299,7 @@ internal constructor(
             }
         }
         previous = value
+        tempoRevision = slice.holdRevision
         readout.value = DeviceOutput.Tempo(Percent(value))
         sentUntil = slice.atMillis + 250
         return TempoOutcome.Mutated

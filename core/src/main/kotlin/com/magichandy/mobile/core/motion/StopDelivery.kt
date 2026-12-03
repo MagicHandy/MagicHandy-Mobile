@@ -95,11 +95,14 @@ internal class StopDelivery(
                 members = if (failedPause) emptySet() else s.members,
                 pausedPosition = if (failedPause) null else s.pausedPosition,
                 edgeRequested = !failedPause && s.edgeRequested,
+                hold = s.hold.takeUnless { failedPause },
+                adjustingHold = !failedPause && s.adjustingHold,
                 pending = s.pending - ref.id,
                 confirmed =
                     if (outcome.outcome == StopOutcome.Confirmed) s.confirmed + ref.id
                     else s.confirmed,
                 evidence = updated,
+                fault = s.fault?.withEvidence(updated, s.faultMembers),
                 publishesEvidence = publish,
                 receipt =
                     if (publish) updated

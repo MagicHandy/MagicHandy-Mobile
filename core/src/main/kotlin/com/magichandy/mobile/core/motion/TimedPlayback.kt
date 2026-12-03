@@ -2,6 +2,8 @@ package com.magichandy.mobile.core.motion
 
 import com.magichandy.mobile.core.CoreDependencies
 import com.magichandy.mobile.core.api.DeviceFamily
+import com.magichandy.mobile.core.api.DeviceOutput
+import com.magichandy.mobile.core.api.MotionFaultKind
 import com.magichandy.mobile.core.api.Percent
 import com.magichandy.mobile.core.ports.MotionBatch
 import com.magichandy.mobile.core.ports.OutputSlice
@@ -53,7 +55,7 @@ internal class TimedPlayback(
             val at = (now - origin).inWholeMilliseconds
             val batch = latest ?: return
             if (at > frames.last().timeMillis) {
-                engine.stop(null, stream = stream)
+                engine.stop(null, stream = stream, faultKind = MotionFaultKind.Starved)
                 return
             }
             val lane = engine.state.value.vibration
@@ -77,10 +79,28 @@ internal class TimedPlayback(
                     tempo,
                     state.air?.serial ?: 0L,
                     state.air?.steps ?: 0,
+                    batch.holdRevision,
                 )
             val result = withContext(d.dispatchers.io) { engine.output(stream, owner, slice) }
             when (result) {
-                WriteResult.Accepted -> Unit
+                WriteResult.Accepted ->
+                    if (batch.holdRevision >= 0 && at >= batch.handoffMillis) {
+                        val settled =
+                            at >= batch.settledMillis &&
+                                (owner.device.family != DeviceFamily.VacuGlide ||
+                                    !state.edgeRequested ||
+                                    state.hold?.holdPace == tempo &&
+                                        owner.nativeTempo(tempo, slice.limits)?.let { expected ->
+                                            (owner.feedback?.value as? DeviceOutput.Tempo)?.tempo ==
+                                                expected
+                                        } != false)
+                        engine.holds.holdMark(
+                            stream,
+                            batch.holdRevision,
+                            setOf(owner.device.id),
+                            settled,
+                        )
+                    }
                 WriteResult.Stale -> if (!isCurrent(owner)) return
                 WriteResult.Uncertain -> return
             }
@@ -89,7 +109,11 @@ internal class TimedPlayback(
             if (elapsed > next) {
                 consecutiveOverruns++
                 if (owner.device.family == DeviceFamily.Coyote && consecutiveOverruns >= 3) {
-                    engine.stop(null, stream = stream)
+                    engine.stop(
+                        null,
+                        stream = stream,
+                        faultKind = MotionFaultKind.DeliveryUncertain,
+                    )
                     return
                 }
                 next = elapsed

@@ -3,10 +3,12 @@ package com.magichandy.mobile.core.session
 import com.magichandy.mobile.core.CoreDependencies
 import com.magichandy.mobile.core.api.AppState
 import com.magichandy.mobile.core.api.Author
+import com.magichandy.mobile.core.api.CapabilityLevel
 import com.magichandy.mobile.core.api.ChatEntry
 import com.magichandy.mobile.core.api.ChatId
 import com.magichandy.mobile.core.api.ChatSummary
 import com.magichandy.mobile.core.api.EntryId
+import com.magichandy.mobile.core.api.MotionMode
 import com.magichandy.mobile.core.api.PersonaRef
 import com.magichandy.mobile.core.api.ProviderReplyFailure
 import com.magichandy.mobile.core.autopilot.PlanFacts
@@ -16,6 +18,7 @@ import com.magichandy.mobile.core.chat.TurnContext
 import com.magichandy.mobile.core.chat.valveAllowed
 import com.magichandy.mobile.core.chat.vibratorContext
 import com.magichandy.mobile.core.motion.MotionEngine
+import com.magichandy.mobile.core.motion.canEdge
 import com.magichandy.mobile.core.ports.DiagnosticKind
 import com.magichandy.mobile.core.ports.DiagnosticReporter
 import com.magichandy.mobile.core.ports.PlanningProvider
@@ -107,7 +110,23 @@ internal class AutopilotTurns(
                             c.memories.isNotEmpty() && !d.settings.state.value.values.memoryOn
                     )
                         Planned.Missed
-                    else decide(p, m, c, facts, history)
+                    else
+                        decide(
+                            p,
+                            m,
+                            c,
+                            facts.copy(
+                                allowHolds =
+                                    facts.purpose == "plan" &&
+                                        e.canEdge() &&
+                                        !e.edgeRequested &&
+                                        state.autopilot.allowAutomaticHolds &&
+                                        m.info.capability == CapabilityLevel.Advanced &&
+                                        m.info.isReasoningOn &&
+                                        c.mode != MotionMode.Off
+                            ),
+                            history,
+                        )
                 }
             }
         } catch (_: IOException) {

@@ -3,6 +3,7 @@ package com.magichandy.mobile.core.chat
 import com.magichandy.mobile.core.api.Author
 import com.magichandy.mobile.core.api.ChatEntry
 import com.magichandy.mobile.core.api.ChatId
+import com.magichandy.mobile.core.api.HistoryOutcome
 import com.magichandy.mobile.core.ports.ChatStore
 import com.magichandy.mobile.core.ports.TextMessage
 import com.magichandy.mobile.core.ports.TextRole
@@ -62,7 +63,15 @@ internal suspend fun ChatStore.turnHistory(
 }
 
 private fun ChatEntry.Message.asText() =
-    TextMessage(if (author == Author.You) TextRole.User else TextRole.Assistant, text)
+    TextMessage(
+        if (author == Author.You) TextRole.User else TextRole.Assistant,
+        when (history?.outcome) {
+            HistoryOutcome.Missing -> "[No matching saved user message was found.]"
+            HistoryOutcome.Failed -> "[Saved-message lookup failed.]"
+            HistoryOutcome.Partial -> "[Partial saved-message evidence] " + text
+            else -> text
+        },
+    )
 
 /** Whole, numbered quotations only. Count the escaped JSON representation on the wire. */
 private fun openingReference(entries: List<ChatEntry>): TextMessage {

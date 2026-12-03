@@ -32,6 +32,10 @@ public data class AppState(
      * drops anything heard before it.
      */
     public val stopEpoch: Long = 0,
+    /** Current engine-initiated interruption, cleared by a new run or an explicit Stop. */
+    public val motionFault: MotionFault? = null,
+    /** Most recent fault and its own Stop evidence, including across process restarts. */
+    public val lastMotionFault: MotionFault? = null,
 )
 
 /** Storage loading does not delay direct Stop or its recovery attempts. */

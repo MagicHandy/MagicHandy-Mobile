@@ -153,6 +153,7 @@ def main():
     if not version:
         raise ValueError("Missing Android versionName")
     metadata = {
+        "atlas_horizon_ms": int(env.get("MAGICHANDY_ATLAS_HORIZON_MS", "12000")),
         "android_version": version.group(1),
         "android_commit": subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=PROJECT, text=True

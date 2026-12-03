@@ -18,8 +18,10 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.advanceTimeBy
@@ -104,12 +106,20 @@ internal class VacuGlideSessionTest {
                 }
             var response =
                 """{"reply":"Starting.","tempo":{"mode":"steady","level_percent":100},"air_steps":null,"stop":false}"""
+            var late: CompletableDeferred<Unit>? = null
+            var awaitingTempo = false
             val provider =
                 object : StructuredProvider {
                     override suspend fun complete(
                         request: ModelRequest,
                         preview: (String) -> Unit,
-                    ) = TextResult.Completed(response)
+                    ): TextResult {
+                        late?.let {
+                            awaitingTempo = true
+                            kotlinx.coroutines.withContext(NonCancellable) { it.await() }
+                        }
+                        return TextResult.Completed(response)
+                    }
 
                     override suspend fun stream(
                         messages: List<TextMessage>,
@@ -162,14 +172,22 @@ internal class VacuGlideSessionTest {
             runCurrent()
             assertTrue(plus)
             assertEquals(1, openings)
+            late = CompletableDeferred()
+            response =
+                """{"reply":"Change.","tempo":{"mode":"steady","level_percent":80},"air_steps":1,"stop":false}"""
+            f.send(UserIntent.SendMessage("Change the tempo."))
+            assertTrue(awaitingTempo)
             f.core.emergencyStop(StopSource.AppFooter)
             runCurrent()
+            val afterStop = calls.count { it == "target-speed" }
+            late.complete(Unit)
             advanceTimeBy(1800)
             runCurrent()
             assertEquals(0, motor)
             assertFalse(plus)
             assertFalse(minus)
             assertEquals(1, openings)
+            assertEquals(afterStop, calls.count { it == "target-speed" })
             assertTrue(requireNotNull(f.core.state.value.stopReceipt).isAllConfirmed)
             assertNull(f.d.journal.read())
             assertFalse("goto" in calls)

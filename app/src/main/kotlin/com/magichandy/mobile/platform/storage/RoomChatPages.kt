@@ -43,7 +43,7 @@ internal class RoomChatPages(private val dao: RecordsDao, private val codec: Jso
             val rows = dao.nextForTitle(header.id, after)
             if (rows.isEmpty()) return summary
             for (row in rows) {
-                val entry = codec.decodeFromString<ChatEntry>(row.payload)
+                val entry = codec.readChatEntry(row.payload) ?: continue
                 val title = summary.after(entry).title
                 if (title.isNotBlank()) {
                     val restored = summary.copy(title = title)
@@ -65,7 +65,7 @@ internal class RoomChatPages(private val dao: RecordsDao, private val codec: Jso
     }
 
     private fun decodePage(rows: List<String>, limit: Int): List<ChatEntry> =
-        rows.take(limit).asReversed().map { codec.decodeFromString<ChatEntry>(it) }
+        rows.take(limit).asReversed().mapNotNull(codec::readChatEntry)
 
     private fun showPage(chat: SavedChat) {
         val before = archive.value

@@ -43,7 +43,7 @@ internal fun EngineState.edgeTempo(expected: Epoch, enabled: Boolean, now: Durat
     if (edgeRequested == next.edgeRequested || tempo == null) return next
     if (!enabled)
         return next.copy(
-            tempo = beforeTempoHold?.copy(since = now) ?: tempo,
+            tempo = beforeTempoHold?.copy(since = now - beforeTempoElapsed) ?: tempo,
             beforeTempoHold = null,
         )
     val level = tempo.plan.level((now - tempo.since).inWholeMilliseconds)
@@ -51,6 +51,7 @@ internal fun EngineState.edgeTempo(expected: Epoch, enabled: Boolean, now: Durat
     val slow = TempoScore.steady(kotlin.math.floor(level * 0.4 + 0.5).toInt().coerceIn(1, 20))
     return next.copy(
         beforeTempoHold = tempo,
+        beforeTempoElapsed = now - tempo.since,
         tempo =
             TempoLane(
                 TempoPlan(slow, level),

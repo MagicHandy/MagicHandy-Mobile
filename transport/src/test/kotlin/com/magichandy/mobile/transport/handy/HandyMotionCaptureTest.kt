@@ -3,18 +3,23 @@ package com.magichandy.mobile.transport.handy
 import com.magichandy.mobile.core.api.CapabilityLevel
 import com.magichandy.mobile.core.api.DeviceId
 import com.magichandy.mobile.core.api.DeviceStatus
+import com.magichandy.mobile.core.api.MotionFaultKind
 import com.magichandy.mobile.core.api.RunPhase
 import com.magichandy.mobile.core.api.ScanResultId
 import com.magichandy.mobile.core.api.Secret
 import com.magichandy.mobile.core.api.StopSource
 import com.magichandy.mobile.core.api.UserIntent
+import com.magichandy.mobile.core.ports.BufferedRecovery
 import com.magichandy.mobile.core.ports.DeviceDirectory
 import com.magichandy.mobile.core.ports.DeviceTransport
 import com.magichandy.mobile.core.ports.ModelRequest
+import com.magichandy.mobile.core.ports.MotionBatch
+import com.magichandy.mobile.core.ports.OutputFence
 import com.magichandy.mobile.core.ports.StopEvidence
 import com.magichandy.mobile.core.ports.StructuredProvider
 import com.magichandy.mobile.core.ports.TextMessage
 import com.magichandy.mobile.core.ports.TextResult
+import com.magichandy.mobile.core.ports.WriteResult
 import com.magichandy.mobile.core.ports.confirmIdleForConnection
 import com.magichandy.mobile.core.testing.InMemoryModels
 import com.magichandy.mobile.transport.ble.BluetoothConnector
@@ -26,9 +31,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -53,6 +60,153 @@ internal class HandyMotionCaptureTest {
     @Test fun `bluetooth manual wire`() = runTest { capture("ble", "manual") }
 
     @Test fun `bluetooth chat wire`() = runTest { capture("ble", "chat") }
+
+    @Test
+    fun `Cloud arrival slack survives ordinary jitter and unverified firmware fail stops on starvation`() =
+        runTest {
+            for (lag in listOf(1000L, 1400L, 1800L, 2400L, 3200L)) delayedCloud(lag, false)
+        }
+
+    @Test
+    fun `verified same stream recovers a single starving refill without replaying Play`() =
+        runTest {
+            delayedCloud(3200, true)
+        }
+
+    @Test
+    fun `Stop preempts a blocked recovery clock read and a late callback cannot append or Play`() =
+        runTest {
+            delayedCloud(3200, true, stopWhileReading = true)
+        }
+
+    private suspend fun TestScope.delayedCloud(
+        lag: Long,
+        recover: Boolean,
+        stopWhileReading: Boolean = false,
+    ) {
+        val trace = HandyMotionCapture { testScheduler.currentTime }
+        val entered = CompletableDeferred<Unit>()
+        val f =
+            DebugFixture(this) { d ->
+                d.copy(
+                    devices =
+                        object : DeviceDirectory by d.devices {
+                            override suspend fun connect(
+                                device: DeviceId,
+                                ownerScope: CoroutineScope,
+                            ): DeviceTransport {
+                                val wire =
+                                    trace.cloud(
+                                        saved.single { it.ref.id == device }.ref,
+                                        d.clock,
+                                        true,
+                                        recover,
+                                    )
+                                return object : DeviceTransport by wire {
+                                    var activeAdds = 0
+                                    override val bufferedRecovery =
+                                        wire.bufferedRecovery?.let { source ->
+                                            if (!stopWhileReading) source
+                                            else
+                                                object : BufferedRecovery by source {
+                                                    override suspend fun playhead(
+                                                        fence: OutputFence
+                                                    ): Long? {
+                                                        entered.complete(Unit)
+                                                        kotlinx.coroutines.awaitCancellation()
+                                                    }
+                                                }
+                                        }
+
+                                    override suspend fun write(
+                                        batch: MotionBatch,
+                                        fence: OutputFence,
+                                    ): WriteResult {
+                                        if (!batch.isFirst && ++activeAdds == 8) delay(lag)
+                                        return wire.write(batch, fence)
+                                    }
+                                }
+                            }
+                        }
+                )
+            }
+        try {
+            f.onboard()
+            f.send(
+                UserIntent.AddCloudHandy(
+                    "Cloud fixture",
+                    Secret("fixtureKey"),
+                    connectAfterSave = true,
+                )
+            )
+            awaitCallback {
+                f.core.state.value.devices.devices.any { it.status == DeviceStatus.Connected }
+            }
+            f.send(UserIntent.StartMotion)
+            awaitCallback { trace.events.any { it.op == "play" } }
+            if (stopWhileReading) {
+                repeat(500) {
+                    if (!entered.isCompleted) {
+                        advanceTimeBy(50)
+                        runCurrent()
+                    }
+                }
+                assertTrue(entered.isCompleted)
+                val count = trace.events.count { it.op == "add" }
+                f.core.emergencyStop(StopSource.Notification)
+                awaitCallback { f.core.state.value.stopReceipt?.isAllConfirmed == true }
+                advanceTimeBy(10_000)
+                runCurrent()
+                assertEquals(count, trace.events.count { it.op == "add" })
+                assertEquals(1, trace.events.count { it.op == "play" })
+                assertEquals(RunPhase.Idle, f.core.state.value.run.phase)
+                return
+            }
+            advanceTimeBy(25_000)
+            runCurrent()
+            val adds = trace.events.filter { it.op == "add" && it["margin"] != null }
+            val margin = adds[7].getValue("margin").jsonPrimitive.long
+            println(
+                "Simulated Cloud refill delay " +
+                    lag +
+                    " ms, previous accepted tail margin " +
+                    margin +
+                    " ms, recovery " +
+                    recover
+            )
+            assertEquals(lag <= 2400, margin > 0, "delay=$lag margin=$margin")
+            if (lag > 2400 && !recover) {
+                assertEquals(MotionFaultKind.Starved, f.core.state.value.lastMotionFault?.kind)
+                val fault = requireNotNull(f.core.state.value.lastMotionFault)
+                assertTrue(fault.arrivals.isNotEmpty() && fault.arrivals.size <= 16)
+                assertTrue(requireNotNull(fault.remainingAtStopMillis) < 0)
+                assertEquals(RunPhase.Idle, f.core.state.value.run.phase)
+            } else {
+                assertEquals(RunPhase.Playing, f.core.state.value.run.phase)
+                assertTrue(adds.drop(9).all { it.getValue("margin").jsonPrimitive.long > 0 })
+            }
+            assertEquals(1, trace.events.count { it.op == "play" })
+            assertEquals(
+                if (recover) 1 else 0,
+                trace.events.count {
+                    it.op == "read" && it["field"]?.jsonPrimitive?.content == "hsp/state"
+                },
+            )
+            f.core.emergencyStop(StopSource.AppFooter)
+            runCurrent()
+            val count = trace.events.count { it.op == "add" }
+            if (lag > 2400 && !recover) {
+                assertEquals(null, f.core.state.value.motionFault)
+                assertEquals(MotionFaultKind.Starved, f.core.state.value.lastMotionFault?.kind)
+                assertTrue("Last motion fault" in f.core.diagnosticsReport().text)
+            }
+            advanceTimeBy(6000)
+            runCurrent()
+            assertEquals(count, trace.events.count { it.op == "add" })
+        } finally {
+            f.scope.cancel()
+        }
+    }
 
     private suspend fun TestScope.capture(route: String, scenario: String) {
         val trace = HandyMotionCapture { testScheduler.currentTime }
@@ -126,7 +280,14 @@ internal class HandyMotionCaptureTest {
             awaitCallback { trace.events.any { it.op == "play" } }
             val steadyMillis = System.getenv("MAGICHANDY_WIRE_STEADY_MS")?.toLong() ?: 13250L
             require(steadyMillis >= 13250)
-            advanceTimeBy(steadyMillis)
+            val id =
+                f.core.state.value.devices.devices
+                    .single {
+                        it.status == DeviceStatus.Playing || it.status == DeviceStatus.Connected
+                    }
+                    .id
+            val sampledMillis = checkCommandedFrames(f, trace, id)
+            advanceTimeBy(steadyMillis - sampledMillis)
             runCurrent()
             val beforeChange =
                 trace.events.last { it.op == "add" }.points.last().jsonArray[0].jsonPrimitive.long
@@ -154,9 +315,21 @@ internal class HandyMotionCaptureTest {
             val stop = testScheduler.currentTime
             trace.record("action") { put("name", "stop") }
             f.core.emergencyStop(StopSource.AppFooter)
+            assertEquals(null, f.core.commandedPosition(id))
             awaitCallback { f.core.state.value.stopReceipt?.isAllConfirmed == true }
             assertEquals(null, f.core.state.value.run.pendingPace)
             val completed = trace.events.toList()
+            if (route == "cloud") {
+                val playAt =
+                    completed.first { it.op == "play" }.getValue("at_ms").jsonPrimitive.long
+                val active = completed.filter { it.op == "add" }
+                val eighth = active[8]
+                val previousTail = active[7].points.last().jsonArray[0].jsonPrimitive.long
+                assertTrue(
+                    previousTail - (eighth.getValue("at_ms").jsonPrimitive.long - playAt) > 2400,
+                    "A 2.4 second refill delay must fit inside the previous accepted Cloud buffer",
+                )
+            }
             advanceTimeBy(6000)
             runCurrent()
             assertEquals(completed, trace.events.toList())
@@ -175,6 +348,55 @@ internal class HandyMotionCaptureTest {
         } finally {
             f.scope.cancel()
         }
+    }
+
+    /**
+     * Sample the same window and interpolation as Live at 60 Hz against the device's decoded
+     * points.
+     */
+    private fun TestScope.checkCommandedFrames(
+        f: DebugFixture,
+        trace: HandyMotionCapture,
+        id: DeviceId,
+    ): Long {
+        val started = testScheduler.currentTime
+        val play = trace.events.single { it.op == "play" }
+        val origin =
+            play.getValue("at_ms").jsonPrimitive.long -
+                play.getValue("offset_ms").jsonPrimitive.long
+        repeat(90) {
+            val sampled = testScheduler.currentTime
+            val window = requireNotNull(f.core.commandedPosition(id))
+            val points =
+                trace.events.filter { it.op == "add" }.flatMap { it.points }.map { it.jsonArray }
+            repeat(8) { frame ->
+                val elapsed = frame * 1000L / 60
+                val streamTime = sampled - origin + elapsed
+                val right = points.indexOfFirst { p -> p[0].jsonPrimitive.long >= streamTime }
+                check(right >= 0)
+                val b = points[right]
+                val a = points[(right - 1).coerceAtLeast(0)]
+                val from = a[0].jsonPrimitive.long
+                val delta = b[0].jsonPrimitive.long - from
+                val position =
+                    a[1].jsonPrimitive.int +
+                        (if (delta == 0L) 0.0
+                        else
+                            (b[1].jsonPrimitive.int - a[1].jsonPrimitive.int) *
+                                (streamTime - from).toDouble() / delta)
+                val limits = f.core.state.value.run.limits
+                val expected =
+                    limits.strokeLow.value +
+                        (limits.strokeHigh.value - limits.strokeLow.value) * position / 100
+                assertTrue(
+                    kotlin.math.abs(expected - window.percentAfter(elapsed)) <= 1.0,
+                    "Frame at " + streamTime + " ms diverged from the accepted device command",
+                )
+            }
+            advanceTimeBy(8 * 1000L / 60)
+            runCurrent()
+        }
+        return testScheduler.currentTime - started
     }
 
     private fun checkStream(
@@ -213,16 +435,23 @@ internal class HandyMotionCaptureTest {
         // sends 56 over Cloud and its precise 149 over Bluetooth. Android adds sparse BLE
         // turnaround points.
         assertEquals(if (route == "ble") 83 else 56, points.count { time(it) < 12000 })
-        assertTrue(points.zipWithNext().all { (a, b) -> time(a) < time(b) })
+        assertTrue(
+            points.zipWithNext().all { (a, b) -> time(a) < time(b) && position(a) != position(b) }
+        )
         assertTrue(points.all { position(it) in 0..100 })
         assertTrue(time(points.last()) > stop - play.getValue("at_ms").jsonPrimitive.long)
         val lastSecond = points.filter { time(it) > time(points.last()) - 1000 }
-        val expected = if (scenario == "manual") 25..75 else 70..100
+        // At the normal 25% pace a half-width 10% hold reverses sooner than the outgoing stroke.
+        // The fitted hold keeps a wider, centered span. The chat-authored band stays exact.
+        val expected = if (scenario == "manual") 23..77 else 70..100
         assertTrue(time(lastSecond.first()) > committed)
         assertTrue(
             lastSecond.all { position(it) in expected },
             "Latest accepted positions must reflect the requested band.",
         )
+        val settled = points.takeLastWhile { time(it) > time(points.last()) - 2600 }
+        assertEquals(expected.first, settled.minOf(::position))
+        assertEquals(expected.last, settled.maxOf(::position))
         val stopAction = events.indexOfLast { it.op == "action" }
         assertEquals(listOf("stop"), events.drop(stopAction + 1).map { it.op })
     }

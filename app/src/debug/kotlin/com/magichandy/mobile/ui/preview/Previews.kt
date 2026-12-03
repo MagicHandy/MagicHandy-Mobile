@@ -44,6 +44,7 @@ import com.magichandy.mobile.ui.navigation.Route
 import com.magichandy.mobile.ui.rememberDiagnosticsShare
 import com.magichandy.mobile.ui.rememberFormSubmission
 import com.magichandy.mobile.ui.settings.AppSettingsScreen
+import com.magichandy.mobile.ui.settings.AutopilotPage
 import com.magichandy.mobile.ui.settings.ChatsPage
 import com.magichandy.mobile.ui.settings.MemoryPage
 import com.magichandy.mobile.ui.settings.MotionModePage
@@ -413,6 +414,13 @@ private fun SheetPreview(
 @Composable
 private fun MotionModeSheet(@PreviewParameter(PaletteProvider::class) palette: Palette) =
     SheetPreview(palette, "Motion mode") { MotionModePage(SampleStates.playing, onIntent = {}) }
+
+@Preview(widthDp = 390, heightDp = 844)
+@Composable
+private fun AutopilotHoldPermission(@PreviewParameter(PaletteProvider::class) palette: Palette) =
+    SheetPreview(palette, "Autopilot") {
+        AutopilotPage(SampleStates.playing, AppNavigator(listOf(Route.Chat), emptyList()), {})
+    }
 
 @Preview(widthDp = 390, heightDp = 844)
 @Composable

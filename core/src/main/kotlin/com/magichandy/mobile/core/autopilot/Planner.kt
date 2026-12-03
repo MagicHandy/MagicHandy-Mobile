@@ -13,6 +13,8 @@ import com.magichandy.mobile.core.chat.edited
 import com.magichandy.mobile.core.chat.modelObject
 import com.magichandy.mobile.core.chat.tempoProposal
 import com.magichandy.mobile.core.chat.vibration
+import com.magichandy.mobile.core.chat.withChoice
+import com.magichandy.mobile.core.chat.withinBudget
 import com.magichandy.mobile.core.chat.withoutNullFields
 import com.magichandy.mobile.core.chat.word
 import com.magichandy.mobile.core.ports.PlanningProvider
@@ -27,6 +29,7 @@ import com.magichandy.mobile.core.score.SemanticScore
 import com.magichandy.mobile.core.score.TempoScore
 import com.magichandy.mobile.core.score.VibrationEnvelope
 import kotlin.time.Duration
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -43,6 +46,7 @@ internal data class Decision(
     val vibration: VibrationEnvelope? = null,
     val tempo: TempoScore? = null,
     val air: Int = 0,
+    val holdControl: String? = null,
 )
 
 /** What a planning request came to. */
@@ -64,6 +68,7 @@ internal data class PlanFacts(
     val finish: Duration?,
     val floor: Int,
     val purpose: String,
+    val allowHolds: Boolean = false,
 ) {
     fun text() = buildJsonObject {
         put("elapsed_seconds", elapsed.inWholeSeconds)
@@ -90,6 +95,12 @@ internal data class PlanFacts(
         .toString()
 }
 
+private val autoHoldSchema =
+    Json.parseToJsonElement(
+            """{"type":"object","additionalProperties":false,"required":["hold"],"properties":{"hold":{"type":"string","enum":["edge","pause"]}}}"""
+        )
+        .jsonObject
+
 internal suspend fun decide(
     provider: PlanningProvider,
     model: SavedModel,
@@ -98,7 +109,7 @@ internal suspend fun decide(
     history: List<TextMessage>,
 ): Planned {
     val tokens = ConversationWindow.forModel(model).contextTokens
-    val request =
+    val ordinary =
         ChatContract.compose(
             context,
             history + TextMessage(TextRole.User, facts.text()),
@@ -106,6 +117,15 @@ internal suspend fun decide(
             purpose = if (facts.purpose == "plan" && context.local) "plan-local" else facts.purpose,
             timingFloor = facts.floor,
         ) ?: return Planned.Failed(ProviderReplyFailure(ProviderReplyFailure.Reason.ContextLimit))
+    val request =
+        if (facts.allowHolds)
+            ordinary
+                .withChoice(
+                    autoHoldSchema,
+                    "At the next admitted change you may choose a single moving Edge hold or a still pause instead of the ordinary plan. A still pause requires the person to resume.",
+                )
+                .withinBudget(tokens) ?: ordinary
+        else ordinary
     val result =
         when (val reply = provider.plan(request)) {
             is TextResult.Completed -> reply
@@ -114,8 +134,15 @@ internal suspend fun decide(
             TextResult.Refused -> return Planned.Missed
         }
     return try {
-        val raw = modelObject(result.text)
-        require(request.schema.accepts(raw, context.local))
+        val body = modelObject(result.text)
+        val raw =
+            if (request !== ordinary && "proposal" in body) {
+                require(body.size == 1)
+                body.getValue("proposal").jsonObject
+            } else body
+        if (request !== ordinary && autoHoldSchema.accepts(raw))
+            return Planned.Step(Decision(null, "", "normal", null, holdControl = raw.word("hold")))
+        require(ordinary.schema.accepts(raw, context.local))
         val reply = raw.withoutNullFields().jsonObject
         val edits = reply["edits"]?.editGroups()
         val score =

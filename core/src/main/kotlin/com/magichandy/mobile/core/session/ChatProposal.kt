@@ -4,6 +4,7 @@ import com.magichandy.mobile.core.CoreDependencies
 import com.magichandy.mobile.core.api.AppState
 import com.magichandy.mobile.core.api.Author
 import com.magichandy.mobile.core.api.AutopilotStatus
+import com.magichandy.mobile.core.api.CapabilityLevel
 import com.magichandy.mobile.core.api.ChatEntry
 import com.magichandy.mobile.core.api.EntryId
 import com.magichandy.mobile.core.api.MagicHandyCore
@@ -19,12 +20,17 @@ import com.magichandy.mobile.core.chat.StandingWish
 import com.magichandy.mobile.core.chat.TurnAnswer
 import com.magichandy.mobile.core.chat.TurnContext
 import com.magichandy.mobile.core.chat.TurnHistory
+import com.magichandy.mobile.core.chat.holdChoiceSchema
 import com.magichandy.mobile.core.chat.structuredTurn
 import com.magichandy.mobile.core.chat.valveAllowed
 import com.magichandy.mobile.core.chat.vibration
 import com.magichandy.mobile.core.chat.vibratorContext
+import com.magichandy.mobile.core.chat.withChoice
+import com.magichandy.mobile.core.chat.withHistoryLookup
+import com.magichandy.mobile.core.chat.withinBudget
 import com.magichandy.mobile.core.motion.EngineState
 import com.magichandy.mobile.core.motion.MotionEngine
+import com.magichandy.mobile.core.motion.canEdge
 import com.magichandy.mobile.core.ports.ModelRequest
 import com.magichandy.mobile.core.ports.SavedModel
 import com.magichandy.mobile.core.ports.StructuredProvider
@@ -33,6 +39,7 @@ import com.magichandy.mobile.core.ports.TextRole
 import com.magichandy.mobile.core.ports.current
 import com.magichandy.mobile.core.ports.recentModelEntries
 import com.magichandy.mobile.core.speakingProvider
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -76,6 +83,7 @@ internal class ChatProposal(
         memoryOn: Boolean,
         active: () -> Boolean,
         openPreview: (admitted: () -> Boolean, reset: Boolean) -> (String) -> Unit,
+        before: EntryId,
     ): ProposalCompletion {
         val state = ui.value
         var fallback: SavedModel? = null
@@ -95,6 +103,7 @@ internal class ChatProposal(
             return chatCurrent() &&
                 now.streamGeneration == captured.streamGeneration &&
                 now.score === captured.score &&
+                now.edgeRevision == captured.edgeRevision &&
                 now.journal?.runId == captured.journal?.runId &&
                 now.members == captured.members &&
                 now.owners == captured.owners &&
@@ -155,7 +164,30 @@ internal class ChatProposal(
             ProposalCompletion.ProviderFailed(
                 ProviderReplyFailure(ProviderReplyFailure.Reason.ContextLimit)
             )
-        val primaryRequest = composeRequest(model, turn) ?: return tooLarge
+        val ordinaryRequest = composeRequest(model, turn) ?: return tooLarge
+        val tokens = ConversationWindow.forModel(model).contextTokens
+        val eligibleHold =
+            model.info.capability == CapabilityLevel.Advanced &&
+                model.info.isReasoningOn &&
+                captured.canEdge() &&
+                settings.motionMode != MotionMode.Off
+        val holdRequest =
+            if (eligibleHold)
+                ordinaryRequest
+                    .withChoice(
+                        holdChoiceSchema,
+                        "Use an exclusive hold_control only in response to the current person. During a moving hold keep or clarify ordinary conversation, tune with gentler/faster or return only when asked. For a later human Edge press choose next with an exact quote from their current message as note. Set entry_pace_percent to a fitting entry pace when requested. Otherwise use zero and an empty note. Current hold: " +
+                            (captured.hold?.phase?.name ?: "none"),
+                    )
+                    .withinBudget(tokens)
+            else null
+        val controlRequest = holdRequest ?: ordinaryRequest
+        val needsHistory =
+            (history.hasGap || controlRequest.historyMessagesDropped > 0) &&
+                model.info.provider in setOf(ProviderKind.ChatGpt, ProviderKind.OpenRouter)
+        val historyRequest =
+            if (needsHistory) controlRequest.withHistoryLookup().withinBudget(tokens) else null
+        val primaryRequest = historyRequest ?: controlRequest
         var answer =
             structuredTurn(
                 provider,
@@ -206,9 +238,54 @@ internal class ChatProposal(
                 }
         }
         if (answer == TurnAnswer.Declined) return ProposalCompletion.Refused
+        if (answer is TurnAnswer.Hold) {
+            val decision = answer.decision ?: return ProposalCompletion.Failed
+            if (holdRequest == null || fallback != null || !current())
+                return ProposalCompletion.Failed
+            val accepted =
+                withContext(d.dispatchers.session) {
+                    current() &&
+                        planner.chatControl(captured.epoch, decision, history.recent.last().text)
+                }
+            if (!accepted) return ProposalCompletion.Failed
+            return ProposalCompletion.Completed(
+                ChatEntry.Message(
+                    EntryId(UUID.randomUUID().toString()),
+                    d.clock.now(),
+                    Author.Persona,
+                    decision.reply,
+                    null,
+                )
+            )
+        }
+        if (answer is TurnAnswer.Lookup) {
+            val chat = state.chat.chatId ?: return ProposalCompletion.Failed
+            val query = answer.query.takeIf { historyRequest != null && fallback == null }
+            val entry =
+                d.savedHistoryAnswer(
+                    chat,
+                    before,
+                    history.recent.last().text,
+                    provider,
+                    model.info.id,
+                    query,
+                    ::chatCurrent,
+                )
+            return entry?.let(ProposalCompletion::Completed) ?: ProposalCompletion.Failed
+        }
         if (answer is TurnAnswer.ProviderFailed)
             return ProposalCompletion.ProviderFailed(answer.error)
         val proposal = (answer as? TurnAnswer.Valid)?.proposal ?: return ProposalCompletion.Failed
+        if (
+            eligibleHold &&
+                captured.edgeRequested &&
+                (proposal.action !in setOf("none", "stop") ||
+                    proposal.tempo != null ||
+                    proposal.vibration != null ||
+                    proposal.air != 0 ||
+                    proposal.hold != StandingWish.Preserve)
+        )
+            return ProposalCompletion.Failed
         val receipt =
             withContext(d.dispatchers.session) {
                 val controlsDevice =

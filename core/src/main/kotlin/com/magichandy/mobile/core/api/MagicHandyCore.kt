@@ -13,6 +13,11 @@ public interface MagicHandyCore {
     /** The latest immutable snapshot of everything the UI shows. */
     public val state: StateFlow<AppState>
 
+    /**
+     * Bounded accepted stroke commands for a visible linear device, when its owner has evidence.
+     */
+    public fun commandedPosition(device: DeviceId): CommandedPosition? = null
+
     /** UI contract for the platform's optional on-device voice feature. */
     public val voice: VoiceControls
         get() = unavailableVoice

@@ -203,6 +203,14 @@ A Stop can jump ahead of queued operations and retire a stalled generation.
   - Android may close Intiface Central in the background, so the app treats a closed socket as Lost for every device using it and stops the run;
   - The Handy, and other linear actuators, connect through Intiface too (plan §12, decision 1). Setup shows a persistent caveat, and an acknowledgement from the bridge alone reports Stop as unconfirmed.
 
+### 3.4 Cloud refill and motion evidence
+
+A single interactive Handy Cloud run refills its accepted stream with a target of 2.5 seconds of motion remaining. Its scheduler adds observed command latency, capped at one second, and recent coroutine wake-up lateness. Committed points keep their timestamps when a person changes pace. Test motor keeps its original finite deadline.
+
+Chat and Live show when the engine ends a run because the buffer emptied, the device paused, or delivery became uncertain. App settings → Data retains the latest motion fault across runs. Its confirmed, unconfirmed and pending counts belong to that run’s Stop. A direct Stop still fences output before diagnostics or storage run.
+
+The shipping Cloud transport stops on starvation. Its recovery path can be exercised with a verified test owner. Continuation requires an accepted append with matching stream and tail, a correlated device playhead and the same active owner. A four-second deadline, a fifth episode within a minute, an implausible clock or an external pause ends the run. Enabling this on production firmware requires the owner-operated check in the [desktop port plan](reviews/2026-12-03-desktop-port-plan.md).
+
 ## 4. Network resilience
 
 **Watching the network.** `ConnectivityManager.NetworkCallback` tracks the default network and whether it is validated.
@@ -259,13 +267,26 @@ A refusal that requires an account or model change belongs to that planning conn
 - While the app is in the background, the private notification shows the next change ("changes in 0:40").
 - After Stop or process death, Autopilot stays off until the user starts it again.
 
+### 5.1 Saved-message lookup and holds
+
+When the history window fills, ChatGPT and OpenRouter can request a reply-only lookup in the current chat. Room reads up to 16 complete user messages within 4,096 UTF-8 bytes, strictly before the admitted question. The app verifies quoted spans against their source rows. Opening paces are extracted in original row order. A failed lookup can be retried on the same selected connection. The lookup and its retry have no motion or memory-writing actions.
+
+Edge fits a moving hold to the outgoing stroke’s reversal frequency and peak speed. The Live and Chat controls distinguish queued, slowing and holding. A linked transition requires every participating owner’s accepted output. The reversible Pause button preserves the destination of Return. Typing or saying “pause” alone continues to request emergency Stop.
+
+During a moving hold, Chat replaces its Now playing strip with an expandable shelf above the message field. The shelf labels pending paces as targets and displays the confirmed hold pace once the devices acknowledge it. Gentler and Faster work through the selected planning connection. On a short screen with the keyboard open, the adjustments start collapsed. Tapping the shelf remembers the person's choice for that hold. Pause, Resume and Return stay available while typing. The composer keeps its draft, the frame keeps Stop above the keyboard, and the device status in the Chat header opens Live.
+
+Live draws commanded linear position from a bounded window of acknowledged points. The display freezes on Pause or exhaustion of that window and retires with the stream. Motor tempo, vibrator intensity and Coyote strength use their own readouts.
+
+An Advanced planner with reasoning can adjust a hold when the person asks. Only the planner assigned to the chat connection may receive the bounded human remarks. A separate saved permission, off by default, allows Autopilot to choose Edge or Pause between messages. A one-use note belongs to the next accepted human moving hold in that chat and clears on Stop.
+
 ## 6. Data and privacy
 
 **Storage** lives in `noBackupFilesDir`:
 
 - **One Room (SQLite) database:** chats and messages, memory, named model connections and role bindings, and the revisioned settings document. Built-in personas and translations ship as resources.
 - **The run journal:** its own atomic file (§1.1).
-- **Diagnostics:** a capped, redacted event ring in a rotating file, written off the output thread. No chat text and no per-packet records.
+- **Diagnostics** keep a capped event ring and one atomic fault archive. The archive contains the fault category, routes, Stop counts, and up to sixteen numeric batch summaries with point count, accepted tail, refill margin and edit timing. Both stores run independently of Stop delivery.
+- **Hold feedback** retains two human moving holds, one still hold and four applied adjustments per output family and chat. Deleting the chats also deletes this feedback. The optional next-press note lives in memory.
 
 **Secrets** (Handy key, Autoblow tokens, OpenRouter key, ChatGPT tokens):
 

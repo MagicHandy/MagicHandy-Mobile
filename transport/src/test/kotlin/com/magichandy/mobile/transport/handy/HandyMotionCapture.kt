@@ -20,6 +20,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -37,7 +39,16 @@ internal class HandyMotionCapture(private val now: () -> Long) {
         }
     }
 
-    fun cloud(device: DeviceRef, clock: Clock): DeviceTransport {
+    fun cloud(
+        device: DeviceRef,
+        clock: Clock,
+        modelStarvation: Boolean = false,
+        recovery: Boolean = false,
+    ): DeviceTransport {
+        var origin: Long? = null
+        var stream = 0L
+        var previousTail = 0L
+        var frozen: Long? = null
         // Ordinary requests finish in the same virtual tick. The independent priority Stop client
         // uses its own dispatcher, which the test drains before advancing the clock.
         val direct =
@@ -68,13 +79,24 @@ internal class HandyMotionCapture(private val now: () -> Long) {
                             "servertime" -> """{"server_time":100000}"""
                             "hsp/stop" -> {
                                 record("stop")
+                                origin = null
+                                frozen = null
                                 """{"result":{"play_state":2}}"""
                             }
                             "hsp/setup" -> {
                                 record("setup")
+                                stream =
+                                    requireNotNull(body).getValue("stream_id").jsonPrimitive.long
+                                previousTail = 0
                                 """{"result":{"play_state":2}}"""
                             }
                             "hsp/play" -> {
+                                origin =
+                                    now() -
+                                        requireNotNull(body)
+                                            .getValue("start_time")
+                                            .jsonPrimitive
+                                            .long
                                 record("play") {
                                     put("offset_ms", requireNotNull(body).getValue("start_time"))
                                 }
@@ -87,13 +109,31 @@ internal class HandyMotionCapture(private val now: () -> Long) {
                                         val point = it.jsonObject
                                         JsonArray(listOf(point.getValue("t"), point.getValue("x")))
                                     }
+                                val margin = origin?.let { previousTail - (now() - it) }
+                                val starving =
+                                    modelStarvation &&
+                                        frozen == null &&
+                                        margin != null &&
+                                        margin < 0
+                                if (starving) frozen = previousTail
+                                else
+                                    frozen?.let {
+                                        origin = now() - it
+                                        frozen = null
+                                    }
+                                previousTail = points.last()[0].jsonPrimitive.long
                                 record("add") {
+                                    if (margin != null) put("margin", margin)
                                     put("points", JsonArray(points))
                                     put("tail", payload.getValue("tail_point_stream_index"))
                                     put("flush", payload.getValue("flush"))
                                 }
-                                """{"result":"ok"}"""
+                                if (!modelStarvation) """{"result":"ok"}"""
+                                else
+                                    """{"result":{"play_state":${if(starving)4 else if(origin==null)2 else 1},"stream_id":$stream,"tail_point_stream_index":${payload["tail_point_stream_index"]}}}"""
                             }
+                            "hsp/state" ->
+                                """{"result":{"play_state":${if(frozen!=null)4 else if(origin==null)2 else 1},"stream_id":$stream,"current_time":${frozen ?: origin?.let { now()-it } ?: 0}}}"""
                             else -> error("Unexpected simulated endpoint")
                         }
                     if (body == null) record("read") { put("field", path) }
@@ -107,6 +147,7 @@ internal class HandyMotionCapture(private val now: () -> Long) {
             client,
             "https://handy.invalid/".toHttpUrl(),
             clock,
+            verifiedStarvationRecovery = recovery,
         )
     }
 

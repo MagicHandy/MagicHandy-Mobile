@@ -24,6 +24,8 @@ public data class ChatState(
     public val sendBlockedBy: SendBlock?,
     /** Earlier entries are on disk and can be requested with [UserIntent.LoadOlderMessages]. */
     public val hasOlderMessages: Boolean = false,
+    /** A private, one-use note for the next human moving hold in this conversation. */
+    public val nextHoldNote: String? = null,
 )
 
 /** The largest ordinary chat message the core can accept, in UTF-16 code units. */
@@ -57,6 +59,8 @@ public sealed interface ChatEntry {
         public val receipt: CommandReceipt?,
         /** The persona's name when it wrote this; null for your messages and older entries. */
         public val speaker: String? = null,
+        /** Present only for an exclusive read of earlier user messages. */
+        public val history: HistoryEvidence? = null,
     ) : ChatEntry
 
     /** Motion stopped during this chat. [lostDevice] names the device whose loss caused it. */
@@ -73,6 +77,39 @@ public enum class Author {
     You,
     Persona,
 }
+
+/**
+ * Evidence for a saved-history answer. Only verified excerpts of this chat's user messages appear.
+ */
+@kotlinx.serialization.Serializable
+public data class HistoryEvidence(
+    public val outcome: HistoryOutcome,
+    public val sources: List<HistoryQuote> = emptyList(),
+    /** A retry is authorized only on the same selected connection. */
+    public val connection: ConnectionId? = null,
+)
+
+/** Whether all, some or none of the requested facts had a verifiable source, or the read failed. */
+@kotlinx.serialization.Serializable
+public enum class HistoryOutcome {
+    Verified,
+    Partial,
+    Missing,
+    Failed,
+}
+
+/** A case-preserving quotation and the original author's timestamp. */
+@kotlinx.serialization.Serializable
+public data class HistoryQuote(
+    public val entry: EntryId,
+    public val at: Instant,
+    public val text: String,
+    /**
+     * Whole committed user message on the first citation for this entry. Further citations share
+     * it.
+     */
+    public val original: String = text,
+)
 
 /** What a reply commanded, shown under it: "Pace 62 → 48 · Stroke 15–85 · commanded". */
 @kotlinx.serialization.Serializable

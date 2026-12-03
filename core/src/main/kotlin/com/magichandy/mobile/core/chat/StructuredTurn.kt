@@ -39,6 +39,10 @@ internal data class Proposal(
 )
 
 internal sealed interface TurnAnswer {
+    data class Lookup(val query: HistoryQuery?) : TurnAnswer
+
+    data class Hold(val decision: HoldDecision?) : TurnAnswer
+
     data class Valid(val proposal: Proposal) : TurnAnswer
 
     data object Declined : TurnAnswer
@@ -131,6 +135,12 @@ internal suspend fun structuredTurn(
             is TextResult.Failed -> return TurnAnswer.ProviderFailed(result.error)
             is TextResult.Completed -> {
                 if (!current()) return TurnAnswer.Failed
+                historyDecision(result.text)?.let {
+                    return it
+                }
+                holdDecision(result.text)?.let {
+                    return it
+                }
                 try {
                     return TurnAnswer.Valid(validateProposal(result.text, context, request))
                 } catch (_: IllegalArgumentException) {

@@ -17,6 +17,20 @@ internal class ContinuousPlan(
             for (i in legs.indices) this[i + 1] = this[i] + legs[i].duration
         }
     private val duration = starts.last()
+    /** Physical extrema used to fit a hold against the outgoing commanded curve. */
+    val reversalsPerMillis: Double by lazy {
+        val directions =
+            legs
+                .map { (it.states.last().position - it.states.first().position).compareTo(0.0) }
+                .filter { it != 0 }
+        directions.indices
+            .count { directions[it] != directions[(it + 1) % directions.size] }
+            .toDouble() / periodMillis
+    }
+
+    val peakTravelPerSecond: Double by lazy {
+        legs.maxOf { it.peaks.velocity } * 1000 * duration / periodMillis
+    }
     // Desktop Original Handy Cloud audition. Small authored strokes keep a tighter error budget.
     private val sparseTolerance =
         legs

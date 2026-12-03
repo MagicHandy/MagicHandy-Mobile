@@ -52,6 +52,67 @@ public fun newMemories(existing: List<String>, proposed: List<String>): List<Str
 
 /** One transaction commits a validated assistant turn together with its memory changes. */
 public interface ChatStore {
+    /** At most seven short original user remarks in the interval between button observations. */
+    public suspend fun holdRemarks(
+        chat: ChatId,
+        after: EntryId?,
+        through: EntryId,
+    ): List<ChatEntry.Message> {
+        val rows = state.value.chats[chat]?.messages ?: return emptyList()
+        val last = rows.indexOfFirst { it.id == through }
+        val start =
+            if (after == null) 0
+            else
+                rows.indexOfFirst { it.id == after }.takeIf { it >= 0 }?.plus(1)
+                    ?: return emptyList()
+        if (last < start) return emptyList()
+        return rows
+            .subList(start, last + 1)
+            .asReversed()
+            .asSequence()
+            .filterIsInstance<ChatEntry.Message>()
+            .filter { it.author == Author.You && it.text.toByteArray(Charsets.UTF_8).size <= 384 }
+            .take(7)
+            .toList()
+            .asReversed()
+    }
+
+    public suspend fun holdFeedback(chat: ChatId): HoldFeedback = HoldFeedback()
+
+    /**
+     * Store only confirmed mechanical observations, while this chat and revision still own them.
+     */
+    public suspend fun updateHoldFeedback(
+        chat: ChatId,
+        admitted: () -> Boolean,
+        edit: (HoldFeedback) -> HoldFeedback,
+    ) {}
+
+    /**
+     * Original user rows strictly before the admitted message. Terms are literal and scoped to one
+     * chat.
+     */
+    public suspend fun historyBefore(
+        chat: ChatId,
+        before: EntryId,
+        terms: List<String>,
+    ): List<ChatEntry.Message> {
+        val saved = state.value.chats[chat] ?: return emptyList()
+        val end = saved.messages.indexOfFirst { it.id == before }
+        if (end < 0 || terms.isEmpty() && saved.hasOlderMessages) return emptyList()
+        val rows =
+            saved.messages.subList(0, end).filterIsInstance<ChatEntry.Message>().filter {
+                it.author == Author.You
+            }
+        return boundHistory(
+            if (terms.isEmpty()) rows
+            else
+                rows.asReversed().filter { row ->
+                    terms.any { row.text.contains(it, ignoreCase = true) }
+                }
+        )
+    }
+
     /** Load the named chat's bounded transcript when its screen opens. */
     public suspend fun loadPage(chat: ChatId) {}
 
@@ -92,4 +153,13 @@ public interface ChatStore {
 
     /** Delete all conversations and their memory in one transaction. */
     public suspend fun clearAll()
+}
+
+/** Admit whole original user messages only. The current question has its own provider budget. */
+public fun boundHistory(rows: List<ChatEntry.Message>): List<ChatEntry.Message> {
+    var bytes = 0
+    return rows.take(16).takeWhile {
+        bytes += it.text.toByteArray(Charsets.UTF_8).size
+        bytes <= 4096
+    }
 }

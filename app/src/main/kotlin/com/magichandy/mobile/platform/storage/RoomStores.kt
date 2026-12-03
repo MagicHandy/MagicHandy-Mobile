@@ -1,5 +1,6 @@
 package com.magichandy.mobile.platform.storage
 
+import com.magichandy.mobile.core.api.Author
 import com.magichandy.mobile.core.api.ChatEntry
 import com.magichandy.mobile.core.api.ChatId
 import com.magichandy.mobile.core.api.ChatSummary
@@ -12,6 +13,7 @@ import com.magichandy.mobile.core.api.PersonaId
 import com.magichandy.mobile.core.api.PersonaRef
 import com.magichandy.mobile.core.ports.ChatStore
 import com.magichandy.mobile.core.ports.DeviceRecords
+import com.magichandy.mobile.core.ports.HoldFeedback
 import com.magichandy.mobile.core.ports.ModelCatalog
 import com.magichandy.mobile.core.ports.ModelStore
 import com.magichandy.mobile.core.ports.PersonaChange
@@ -21,6 +23,7 @@ import com.magichandy.mobile.core.ports.SavedModel
 import com.magichandy.mobile.core.ports.SettingsDocument
 import com.magichandy.mobile.core.ports.SettingsStore
 import com.magichandy.mobile.core.ports.after
+import com.magichandy.mobile.core.ports.boundHistory
 import com.magichandy.mobile.core.ports.builtInPersona
 import com.magichandy.mobile.core.ports.newMemories
 import com.magichandy.mobile.core.ports.personaNameOrder
@@ -257,11 +260,70 @@ internal class RoomStores(
         object : ChatStore {
             override val state = pages.state
 
+            override suspend fun holdRemarks(
+                chat: ChatId,
+                after: EntryId?,
+                through: EntryId,
+            ): List<ChatEntry.Message> = serialized {
+                dao.holdRemarks(chat.value, after?.value, through.value)
+                    .asReversed()
+                    .map { codec.decodeFromString<ChatEntry>(it) }
+                    .filterIsInstance<ChatEntry.Message>()
+            }
+
+            override suspend fun holdFeedback(chat: ChatId): HoldFeedback = serialized {
+                load("hold/" + chat.value, HoldFeedback())
+            }
+
+            override suspend fun updateHoldFeedback(
+                chat: ChatId,
+                admitted: () -> Boolean,
+                edit: (HoldFeedback) -> HoldFeedback,
+            ) {
+                try {
+                    serialized {
+                        transaction {
+                            if (dao.header(chat.value) == null || !admitted()) throw Denied()
+                            val key = "hold/" + chat.value
+                            put(key, edit(load(key, HoldFeedback())))
+                            if (!admitted()) throw Denied()
+                        }
+                    }
+                } catch (_: Denied) {}
+            }
+
+            override suspend fun historyBefore(
+                chat: ChatId,
+                before: EntryId,
+                terms: List<String>,
+            ): List<ChatEntry.Message> = serialized {
+                require(terms.size <= 4 && terms.none { it.isBlank() })
+                if (terms.isEmpty() && dao.get("incomplete-opening/" + chat.value) != null)
+                    return@serialized emptyList()
+                val rows =
+                    if (terms.isEmpty()) dao.historyOpening(chat.value, before.value)
+                    else
+                        dao.historyMatching(
+                            chat.value,
+                            before.value,
+                            terms.getOrNull(0),
+                            terms.getOrNull(1),
+                            terms.getOrNull(2),
+                            terms.getOrNull(3),
+                        )
+                boundHistory(
+                    rows
+                        .map { codec.decodeFromString<ChatEntry>(it) }
+                        .filterIsInstance<ChatEntry.Message>()
+                )
+            }
+
             override suspend fun loadPage(chat: ChatId) = serialized { pages.open(chat) }
 
             override suspend fun opening(chat: ChatId, limit: Int): List<ChatEntry> = serialized {
                 require(limit >= 0)
-                dao.opening(chat.value, limit).map { codec.decodeFromString<ChatEntry>(it) }
+                if (dao.get("incomplete-opening/" + chat.value) != null) emptyList()
+                else dao.opening(chat.value, limit).map { codec.decodeFromString<ChatEntry>(it) }
             }
 
             override suspend fun loadOlder(chat: ChatId, oldest: EntryId) = serialized {
@@ -297,6 +359,10 @@ internal class RoomStores(
                                 entryId = entry.id.value,
                                 chatId = chat.value,
                                 payload = codec.encodeToString(entry),
+                                userText =
+                                    (entry as? ChatEntry.Message)
+                                        ?.takeIf { it.author == Author.You }
+                                        ?.text,
                             )
                         var inserted: ChatSummary? = null
                         var added = emptyList<String>()
@@ -305,7 +371,9 @@ internal class RoomStores(
                             if (dao.append(row) == -1L) {
                                 val existing = dao.entry(row.entryId)
                                 return@transaction existing?.chatId == row.chatId &&
-                                    existing.payload == row.payload
+                                    (existing.payload == row.payload ||
+                                        codec.decodeFromString<ChatEntry>(existing.payload) ==
+                                            entry)
                             }
                             val summary =
                                 codec.decodeFromString<ChatSummary>(head.payload).let {
@@ -348,6 +416,7 @@ internal class RoomStores(
                     transaction {
                         dao.clearMessages()
                         dao.clearHeaders()
+                        dao.clearHoldFeedback()
                         dao.clearMemories()
                     }
                     pages.clear()

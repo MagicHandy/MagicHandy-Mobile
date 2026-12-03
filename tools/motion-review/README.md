@@ -18,3 +18,5 @@ The baseline archive supplies the historical 0.1.5 captures for the **before** s
 
 
 For a longer steady interval in the simulated wire replay, set `MAGICHANDY_WIRE_STEADY_MS` (minimum and default 13250) and `MAGICHANDY_WIRE_CAPTURE` (output directory), then run `./gradlew :transport:test --tests "*HandyMotionCaptureTest" --rerun-tasks`. The same peer checks every HSP tail index, timestamp, packet size and Stop after the extended run.
+
+Set `MAGICHANDY_ATLAS_HORIZON_MS=120000` when running `capture.py` to exercise each of the 210 Android sampler cases for two minutes. The default is 12000. Each Android JSON file includes the timed output, peak wire speed and maximum interpolation error for the chosen interval, or the error that interrupted playback.

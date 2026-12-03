@@ -63,6 +63,8 @@ object AppIcons {
     }
     val Check: ImageVector by lazy { outline("check", "M3.5 8.5l3 3 6-7") }
     val Plus: ImageVector by lazy { outline("plus", "M8 3.5v9M3.5 8h9") }
+    /** The motion waveform on the Chat Edge shelf. */
+    val Pulse: ImageVector by lazy { outline("pulse", "M1 8h3l2.4-5.4 3.1 10.8L12 8h3") }
     val Minus: ImageVector by lazy { outline("minus", "M3.5 8h9") }
     val Warning: ImageVector by lazy {
         outline("warning", "M8 2L1.5 13.5h13z", "M8 6.5v3.5M8 11.6v.4")

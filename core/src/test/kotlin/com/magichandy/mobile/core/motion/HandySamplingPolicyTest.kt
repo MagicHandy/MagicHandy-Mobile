@@ -4,12 +4,15 @@ import com.magichandy.mobile.core.api.ConnectionKind
 import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.DeviceId
 import com.magichandy.mobile.core.ports.DeviceRef
+import com.magichandy.mobile.core.score.GestureScore
 import com.magichandy.mobile.core.score.LayeredScore
 import com.magichandy.mobile.core.score.PhraseGroup
 import java.security.MessageDigest
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -199,6 +202,114 @@ internal class HandySamplingPolicyTest {
             assertEquals(left.acceleration, right.acceleration, 1e-8)
             assertTrue(abs(right.acceleration) > 1e-7)
         }
+    }
+
+    @Test
+    fun `an upcoming band change preserves the ordinary samples before its first moving join`() {
+        for (route in listOf(cloud, ble)) for (manual in listOf(false, true)) {
+            fun timeline() =
+                ScoreTimeline(25, HandyModel.Original, PlaybackPosition()).also {
+                    if (!manual)
+                        check(
+                            it.install(
+                                full,
+                                requireNotNull(compileScore(full, HandyModel.Original)),
+                                0,
+                                0,
+                            )
+                        )
+                }
+            val motion = timeline()
+            val s = motion.bufferedSampler(listOf(route))
+            val control = timeline().bufferedSampler(listOf(route))
+            val prefix = buildList {
+                while (s.nextSampleMillis < 16000) {
+                    val chunk = s.nextChunk()
+                    assertEquals(chunk, control.nextChunk())
+                    addAll(chunk)
+                }
+            }
+            val cursor = s.nextSampleMillis
+            val join = motion.knotTimes(cursor, cursor + 2000).min()
+            if (manual) motion.manual(10, cursor, 13250, 12..87)
+            else {
+                val next = full.copy(low = 70, high = 100, floor = 30, ceiling = 30, speed = 32)
+                assertTrue(
+                    motion.install(
+                        next,
+                        requireNotNull(compileScore(next, HandyModel.Original)),
+                        cursor,
+                        13250,
+                    )
+                )
+                assertTrue(join <= motion.handoffMillis)
+            }
+            val expected = control.nextChunk().takeWhile { it.timeMillis <= join }
+            val future = buildList { repeat(6) { addAll(s.nextChunk()) } }
+            assertEquals(
+                expected,
+                future.takeWhile { it.timeMillis <= join },
+                "Unchanged leg on " + route.connection + ", manual=" + manual,
+            )
+            val packed = listOf(prefix.last()) + future
+            for ((left, right) in packed.zipWithNext()) {
+                assertTrue(right.timeMillis > left.timeMillis && right.position != left.position)
+                for (at in left.timeMillis..right.timeMillis) {
+                    val x =
+                        left.position.value +
+                            (right.position.value - left.position.value) *
+                                (at - left.timeMillis).toDouble() /
+                                (right.timeMillis - left.timeMillis)
+                    val tolerance = motion.sparsePositionTolerance(at, at + 1) + .5
+                    assertTrue(
+                        abs(motion.sampleAt(at).position - x) <= tolerance + 1e-6,
+                        "Encoded position at " + at,
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a long Pro gesture preserves its accepted turns within the physical speed limit`() {
+        val model = HandyModel.Pro
+        val score = GestureScore(speed = 100, focus = 100, roam = 0)
+        val plan = requireNotNull(compileScore(score, model))
+        val timeline = ScoreTimeline(100, model, PlaybackPosition())
+        assertTrue(timeline.install(score, plan, 0, 0))
+        val sampler = timeline.bufferedSampler(listOf(cloud))
+        val frames = buildList {
+            while (sampler.nextSampleMillis <= 120000) addAll(sampler.nextChunk())
+        }
+        val points = frames.associate { it.timeMillis to it.position.value }
+        for (turn in timeline.knotTimes(0, 120001)) {
+            assertEquals(timeline.sampleAt(turn).position.roundToInt(), points[turn])
+        }
+        for ((a, b) in frames.zipWithNext()) {
+            val dt = b.timeMillis - a.timeMillis
+            val travel = b.position.value - a.position.value
+            assertTrue(
+                dt > 0 && travel != 0 && 1000.0 * abs(travel) / dt <= model.travelRate(100) + 1e-7
+            )
+            for (at in a.timeMillis..b.timeMillis) {
+                val encoded = a.position.value + travel * (at - a.timeMillis).toDouble() / dt
+                assertTrue(
+                    abs(timeline.sampleAt(at).position - encoded) <=
+                        precisePositionTolerance + .500001
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `a real reversal must obey the wire speed limit even beyond the next refill`() {
+        val plan = requireNotNull(compileLayered(full, HandyModel.Pro))
+        val points = listOf(CurvePoint(0, 0.0), CurvePoint(100, 12.49), CurvePoint(102, 12.51))
+        fun fit(mandatory: Set<Long>, through: Long) =
+            WireTiming(points, mandatory, plan, precisePositionTolerance, through).fit(points, null)
+        assertEquals(points.take(2), fit(setOf(0L, 100L), 99))
+        assertFailsWith<IllegalArgumentException> { fit(setOf(0L, 100L, 102L), 99) }
+        assertFailsWith<IllegalArgumentException> { fit(setOf(0L, 100L), 101) }
     }
 
     @Test

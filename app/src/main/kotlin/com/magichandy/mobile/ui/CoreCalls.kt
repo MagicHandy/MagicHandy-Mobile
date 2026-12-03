@@ -1,6 +1,7 @@
 package com.magichandy.mobile.ui
 
 import com.magichandy.mobile.core.api.BridgeDiscovery
+import com.magichandy.mobile.core.api.CommandedPosition
 import com.magichandy.mobile.core.api.ConnectionId
 import com.magichandy.mobile.core.api.CoyoteChannel
 import com.magichandy.mobile.core.api.DeviceId
@@ -34,6 +35,7 @@ class CoreCalls(
     val setCoyoteLimits: (device: DeviceId, maximumA: Int, maximumB: Int) -> Unit,
     val stepCoyote: (device: DeviceId, channel: CoyoteChannel, increase: Boolean) -> Unit,
     val bridgeAddressForSetup: (DeviceId) -> String? = { null },
+    val commandedPosition: ((DeviceId) -> CommandedPosition?)? = null,
 ) {
     companion object {
         /** Calls that do nothing, for previews and sample states. Forms are refused. */
@@ -59,6 +61,7 @@ class CoreCalls(
                 setCoyoteLimits = core::setCoyoteLimits,
                 stepCoyote = core::stepCoyote,
                 bridgeAddressForSetup = core::bridgeAddressForSetup,
+                commandedPosition = core::commandedPosition,
             )
     }
 }

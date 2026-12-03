@@ -6,6 +6,7 @@ import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.DeviceId
 import com.magichandy.mobile.core.api.DeviceStatus
 import com.magichandy.mobile.core.api.DeviceSummary
+import com.magichandy.mobile.core.api.HoldPhase
 import com.magichandy.mobile.core.api.InterruptedRun
 import com.magichandy.mobile.core.api.Percent
 import com.magichandy.mobile.core.api.RunMembership
@@ -13,7 +14,9 @@ import com.magichandy.mobile.core.api.RunPhase
 import com.magichandy.mobile.core.api.RunState
 import com.magichandy.mobile.core.api.StopOutcome
 import com.magichandy.mobile.core.motion.EngineState
+import com.magichandy.mobile.core.motion.canEdge
 import com.magichandy.mobile.core.ports.RunJournal
+import com.magichandy.mobile.core.ports.TimedDevice
 
 internal fun EngineState.hasTempoLead(preferred: DeviceId?): Boolean {
     val id = preferred?.takeIf { it in members } ?: members.firstOrNull()
@@ -50,11 +53,14 @@ internal fun AppState.withRunEvidence(
 ): AppState {
     val updated =
         copy(
+            motionFault = engine.fault?.takeIf { engine.faultVisible },
+            lastMotionFault = engine.fault ?: lastMotionFault,
             run =
                 run.withPendingPace(
-                    engine,
-                    engine.hasTempoLead(lead),
-                ),
+                        engine,
+                        engine.hasTempoLead(lead),
+                    )
+                    .projectHold(engine, lead),
             banners =
                 when {
                     !engine.resumePositionMissed || !engine.canResume ->
@@ -68,7 +74,7 @@ internal fun AppState.withRunEvidence(
     if (engine.members.isEmpty())
         return updated.copy(
             run =
-                run.copy(
+                updated.run.copy(
                     phase = RunPhase.Idle,
                     commandedPace = null,
                     pendingPace = null,
@@ -79,7 +85,7 @@ internal fun AppState.withRunEvidence(
         )
     if (engine.pausedPosition == null) return updated
     return updated.copy(
-        run = run.copy(phase = RunPhase.Paused, commandedPace = null, pendingPace = null),
+        run = updated.run.copy(phase = RunPhase.Paused, commandedPace = null, pendingPace = null),
         devices =
             devices.copy(
                 devices =
@@ -96,6 +102,63 @@ internal fun AppState.withRunEvidence(
                     }
             ),
     )
+}
+
+internal fun RunState.projectHold(engine: EngineState, lead: DeviceId? = null): RunState {
+    val owner = engine.owners[lead ?: engine.members.firstOrNull()] as? TimedDevice
+    val hold =
+        engine.hold?.let { original ->
+            if (owner?.device?.family != DeviceFamily.VacuGlide) original
+            else
+                original.copy(
+                    holdPace = owner.nativeTempo(original.holdPace, limits) ?: original.holdPace,
+                    minimumPace =
+                        owner.nativeTempo(original.minimumPace, limits) ?: original.minimumPace,
+                    returnPace =
+                        owner.nativeTempo(original.returnPace, limits) ?: original.returnPace,
+                    departingPace =
+                        owner.nativeTempo(original.departingPace, limits) ?: original.departingPace,
+                )
+        }
+    val projected =
+        copy(
+            hold = hold,
+            canEdge = engine.canEdge(),
+            adjustingHold = engine.adjustingHold,
+            canResumeMotion = engine.canResume,
+            pausedBy = engine.pausedPosition?.pausedBy,
+        )
+    if (engine.pausedPosition != null || engine.members.isEmpty()) return projected
+    if (hold == null) {
+        val returning = this.hold?.takeIf { it.phase == HoldPhase.Returning } ?: return projected
+        return projected.copy(
+            phase = RunPhase.Playing,
+            commandedPace = returning.returnPace,
+            pendingPace = null,
+        )
+    }
+    return when (hold.phase) {
+        HoldPhase.Queued ->
+            projected.copy(
+                phase = RunPhase.Playing,
+                commandedPace = hold.departingPace,
+                pendingPace = hold.holdPace,
+            )
+        HoldPhase.Slowing -> projected.copy(phase = RunPhase.Edging, pendingPace = hold.holdPace)
+        HoldPhase.Holding ->
+            projected.copy(
+                phase = RunPhase.Edging,
+                commandedPace = hold.holdPace,
+                pendingPace = null,
+            )
+        HoldPhase.Returning ->
+            projected.copy(
+                phase = RunPhase.Playing,
+                commandedPace = hold.departingPace,
+                pendingPace = hold.returnPace,
+            )
+        else -> projected
+    }
 }
 
 private fun DeviceSummary.afterStop(engine: EngineState): DeviceSummary =

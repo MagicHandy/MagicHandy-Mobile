@@ -7,7 +7,9 @@ import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.DeviceId
 import com.magichandy.mobile.core.api.DeviceOutput
 import com.magichandy.mobile.core.api.Limits
+import com.magichandy.mobile.core.api.MotionFaultKind
 import com.magichandy.mobile.core.api.Percent
+import com.magichandy.mobile.core.api.PositionCommand
 import com.magichandy.mobile.core.api.UnconfirmedCause
 import com.magichandy.mobile.core.motion.MotionFrame
 import com.magichandy.mobile.core.motion.hasIncreasingTimes
@@ -69,6 +71,13 @@ public data class MotionBatch(
     public val deferPlay: Boolean = false,
     /** Full precision points fitted by the engine for an immediate-mode linear owner. */
     public val linearPoints: List<LinearPoint> = emptyList(),
+    /** Correlate accepted output to the current hold change. Times are on this stream's clock. */
+    public val holdRevision: Long = -1,
+    public val handoffMillis: Long = 0,
+    public val settledMillis: Long = 0,
+    /** Only an established, sole interactive owner may accept a correlated starving refill. */
+    public val mayRecoverStarvation: Boolean = false,
+    public val targetRevision: Long = 0,
 ) {
     init {
         require(frames.isNotEmpty() && frames.hasIncreasingTimes())
@@ -92,6 +101,20 @@ public enum class WriteResult {
     Accepted,
     Stale,
     Uncertain,
+}
+
+/** A correlated reply reporting why the device cannot accept ongoing playback. */
+public class PlaybackRejected(public val kind: MotionFaultKind) : Exception()
+
+/**
+ * Optional owner capability, enabled only after the firmware's starvation semantics are verified.
+ */
+public interface BufferedRecovery {
+    /** True only for a fully accepted refill in this exact epoch and stream generation. */
+    public fun starved(epoch: Epoch, generation: Long, tailMillis: Long): Boolean
+
+    /** Read the same HSP stream's playhead without producing motion or holding up Stop. */
+    public suspend fun playhead(fence: OutputFence): Long?
 }
 
 /**
@@ -122,6 +145,14 @@ public data class BufferedPlaybackTiming(
 
 /** One device owner. All output enters here from the single motion engine. */
 public interface DeviceTransport {
+    /** Confirmed immediate linear movement. Enqueuing future endpoints produces no evidence. */
+    public val linearReceipt: StateFlow<LinearReceipt?>?
+        get() = null
+
+    /** Optional verified Cloud HSP recovery facility tied to this device owner. */
+    public val bufferedRecovery: BufferedRecovery?
+        get() = null
+
     /**
      * Establish verified idle for a new owner. Implementations may read state or stop, never start
      * motion.
@@ -187,3 +218,17 @@ public fun interface LinkedStart {
     public suspend fun playAligned(offsetMillis: () -> Long, fence: OutputFence): WriteResult =
         play(offsetMillis(), fence)
 }
+
+/**
+ * Confirmed actuator command in physical stroke coordinates, bound to its run and control revision.
+ */
+public data class LinearReceipt(
+    public val epoch: Epoch,
+    public val generation: Long,
+    public val origin: Duration,
+    public val start: PositionCommand,
+    public val end: PositionCommand,
+    public val revision: Long,
+    public val handoffMillis: Long,
+    public val settledMillis: Long,
+)

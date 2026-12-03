@@ -39,6 +39,7 @@ public data class Preferences(
     public val limits: Limits = Limits(Percent(80), Percent(0), Percent(100)),
     public val frequency: ChangeFrequency = ChangeFrequency(5),
     public val checkIns: CheckIns = CheckIns.Off,
+    public val allowAutomaticHolds: Boolean = false,
     public val finishAfter: Duration? = null,
     public val askedNotifications: Boolean = false,
     public val refusalFallback: com.magichandy.mobile.core.api.ConnectionId? = null,
@@ -107,6 +108,8 @@ private constructor(public val name: String, internal val set: (Preferences, T) 
         /** Planner check-in preference. */
         public val CheckIn: PreferenceField<CheckIns> =
             PreferenceField("check_ins") { s, v -> s.copy(checkIns = v) }
+        public val AutomaticHolds: PreferenceField<Boolean> =
+            PreferenceField("automatic_holds") { s, v -> s.copy(allowAutomaticHolds = v) }
         /** Optional planning target duration. */
         public val FinishAfter: PreferenceField<Duration?> =
             PreferenceField("finish_target") { s, v -> s.copy(finishAfter = v) }

@@ -35,27 +35,32 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.magichandy.mobile.R
 import com.magichandy.mobile.core.api.AppState
 import com.magichandy.mobile.core.api.Author
 import com.magichandy.mobile.core.api.ChatEntry
+import com.magichandy.mobile.core.api.HistoryEvidence
+import com.magichandy.mobile.core.api.HistoryOutcome
 import com.magichandy.mobile.core.api.InterruptCause
 import com.magichandy.mobile.core.api.ReplyState
 import com.magichandy.mobile.core.api.RunMembership
 import com.magichandy.mobile.core.api.UserIntent
 import com.magichandy.mobile.ui.components.AppButton
 import com.magichandy.mobile.ui.components.AppIcons
+import com.magichandy.mobile.ui.components.DotTone
 import com.magichandy.mobile.ui.components.StatusLabel
 import com.magichandy.mobile.ui.components.bottomHairline
 import com.magichandy.mobile.ui.components.topHairline
 import com.magichandy.mobile.ui.format.Words
+import com.magichandy.mobile.ui.live.FaultNotice
 import com.magichandy.mobile.ui.theme.MagicHandyTheme
 import com.magichandy.mobile.ui.voice.VoiceUi
 
 /**
  * Chat while playing (board V-Chat): the header, the transcript and its notices, then the deck.
- * While the keyboard is open, the deck keeps only the strip and the composer (board V-Keyboard).
+ * While typing, the compact deck keeps the composer and the active Edge controls above Stop.
  *
  * @param onChooseAi opens Choose your AI, offered while there's no chat model.
  */
@@ -71,9 +76,11 @@ fun ChatScreen(
     modifier: Modifier = Modifier,
     onChooseAi: () -> Unit = {},
     voice: VoiceUi = VoiceUi.None,
+    onOpenFault: () -> Unit = {},
 ) {
     Column(modifier.fillMaxSize()) {
-        if (!isTyping) ChatHeader(state, onOpenChats)
+        if (!isTyping) ChatHeader(state, onOpenChats, onOpenLive.takeIf { state.chatHold != null })
+        state.motionFault?.let { FaultNotice(it, onOpenFault) }
         ChatBanners(
             state = state,
             onIntent = onIntent,
@@ -88,7 +95,9 @@ fun ChatScreen(
             finalText =
                 (state.chat.entries.lastOrNull() as? ChatEntry.Message)
                     ?.takeIf { it.author == Author.Persona }
-                    ?.text,
+                    ?.let { message ->
+                        message.history?.let { historyText(it, message.text) } ?: message.text
+                    },
             // The Stop receipt already says why a reply stopped after Stop.
             interruption =
                 (reply as? ReplyState.Interrupted)
@@ -107,7 +116,7 @@ fun ChatScreen(
 }
 
 @Composable
-private fun ChatHeader(state: AppState, onOpenChats: () -> Unit) {
+private fun ChatHeader(state: AppState, onOpenChats: () -> Unit, onOpenLive: (() -> Unit)?) {
     val chat = state.chat
     val colors = MagicHandyTheme.colors
     val inRun =
@@ -126,15 +135,23 @@ private fun ChatHeader(state: AppState, onOpenChats: () -> Unit) {
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val titleSpace = if (onOpenLive != null) Modifier.weight(1f) else Modifier
         Column(
-            Modifier.heightIn(min = MagicHandyTheme.dimens.touch)
+            titleSpace
+                .heightIn(min = MagicHandyTheme.dimens.touch)
                 .clip(MagicHandyTheme.shapes.control)
                 .clickable(role = Role.Button, onClick = onOpenChats)
                 .semantics(mergeDescendants = true) { contentDescription = openChats },
             verticalArrangement = Arrangement.Center,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = MagicHandyTheme.type.title)
+                Text(
+                    title,
+                    Modifier.weight(1f, fill = false),
+                    style = MagicHandyTheme.type.title,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Spacer(Modifier.width(MagicHandyTheme.dimens.xs))
                 Icon(
                     AppIcons.ChevronDown,
@@ -154,21 +171,56 @@ private fun ChatHeader(state: AppState, onOpenChats: () -> Unit) {
                 color = colors.muted,
             )
         }
-        Spacer(Modifier.weight(1f))
+        if (onOpenLive == null) Spacer(Modifier.weight(1f))
+        val live = stringResource(R.string.live_title)
         Column(
+            modifier =
+                if (onOpenLive == null) Modifier
+                else
+                    Modifier.weight(1f)
+                        .heightIn(min = MagicHandyTheme.dimens.touch)
+                        .clip(MagicHandyTheme.shapes.control)
+                        .clickable(role = Role.Button, onClickLabel = live, onClick = onOpenLive),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(MagicHandyTheme.dimens.tight),
         ) {
-            for (device in inRun) {
+            val fault = state.motionFault
+            if (fault != null) {
                 StatusLabel(
-                    tone = Words.statusTone(device.status),
+                    tone =
+                        if (fault.unconfirmed > 0 || fault.pending > 0) DotTone.Warn
+                        else DotTone.Idle,
                     text =
-                        device.name +
-                            stringResource(R.string.separator) +
-                            Words.status(device.status),
+                        stringResource(
+                            when {
+                                fault.unconfirmed > 0 -> R.string.fault_unconfirmed
+                                fault.pending > 0 -> R.string.fault_checking
+                                else -> R.string.strip_stopped
+                            }
+                        ),
                     textStyle = MagicHandyTheme.type.caption,
                 )
-            }
+            } else
+                for (device in inRun) {
+                    StatusLabel(
+                        tone = Words.statusTone(device.status),
+                        text =
+                            device.name +
+                                stringResource(R.string.separator) +
+                                Words.status(device.status),
+                        textStyle = MagicHandyTheme.type.caption,
+                    )
+                }
+            if (onOpenLive != null)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(live, style = MagicHandyTheme.type.caption, color = colors.accent)
+                    Icon(
+                        AppIcons.ChevronRight,
+                        null,
+                        Modifier.size(MagicHandyTheme.dimens.menuCaret),
+                        tint = colors.accent,
+                    )
+                }
         }
     }
 }
@@ -237,6 +289,18 @@ private fun Transcript(state: AppState, onIntent: (UserIntent) -> Unit, modifier
                         text = entry.text,
                         isMine = entry.author == Author.You,
                         receipt = entry.receipt?.let { Words.receipt(it) },
+                        history = entry.history,
+                        retryHistory =
+                            if (
+                                entry.id == chat.entries.lastOrNull()?.id &&
+                                    entry.history?.let {
+                                        it.outcome == HistoryOutcome.Failed &&
+                                            it.connection != null &&
+                                            it.connection == state.models.chatConnection
+                                    } == true
+                            )
+                                ({ onIntent(UserIntent.RetryHistory(entry.id)) })
+                            else null,
                     )
                 is ChatEntry.MotionStopped -> MotionStoppedLine(entry)
             }
@@ -261,6 +325,8 @@ private fun Bubble(
     isMine: Boolean,
     receipt: String? = null,
     isStreaming: Boolean = false,
+    history: HistoryEvidence? = null,
+    retryHistory: (() -> Unit)? = null,
 ) {
     val colors = MagicHandyTheme.colors
     val shape =
@@ -292,7 +358,11 @@ private fun Bubble(
                     )
             ) {
                 if (isStreaming) StreamingText(text)
-                else Text(text, style = MagicHandyTheme.type.body)
+                else
+                    Text(
+                        if (history == null) text else historyText(history, text),
+                        style = MagicHandyTheme.type.body,
+                    )
             }
             if (receipt != null) {
                 Text(
@@ -304,6 +374,9 @@ private fun Bubble(
                             .widthIn(max = maxBubble),
                 )
             }
+            if (history != null && history.sources.isNotEmpty()) HistorySources(history)
+            if (retryHistory != null)
+                AppButton(stringResource(R.string.history_retry), retryHistory)
         }
     }
 }

@@ -35,10 +35,7 @@ internal class ManualTimeline(
     override fun sparsePositionTolerance(start: Long, end: Long): Double {
         val paths = plans
         val active = at(start)
-        if (
-            active.isBridge ||
-                paths.any { it.start in (start + 1) until end || it.start == start && start != 0L }
-        )
+        if (active.isBridge || paths.any { it.start in (start + 1) until end })
             return precisePositionTolerance
         return active.plan.sparsePositionTolerance(active.local(start), active.local(end))
     }
@@ -47,6 +44,13 @@ internal class ManualTimeline(
     @Volatile private var plans = listOf(section(position.band, pace, 0, position.phase))
     private var plannedPace = pace
     private var plannedBand = position.band
+    var handoffMillis: Long = 0
+        private set
+
+    var settledMillis: Long = 0
+        private set
+
+    fun planAt(millis: Long): ContinuousPlan = at(millis).plan
 
     fun retarget(pace: Int, firstUnsentMillis: Long, playedMillis: Long, band: IntRange = 0..100) {
         if (pace == plannedPace && band == plannedBand) return
@@ -59,7 +63,10 @@ internal class ManualTimeline(
                 (current.band.first + current.band.last) / 2.0
         val keepFrom = previous.indexOfLast { it.start <= playedMillis }.coerceIn(0, index)
         val kept = previous.subList(keepFrom, index + 1).takeWhile { it.start < handoff }
-        plans = kept + transition(current.band, band, pace, handoff, lowTurn)
+        val change = transition(current.band, band, pace, handoff, lowTurn)
+        plans = kept + change
+        handoffMillis = handoff
+        settledMillis = change.last().start
         plannedPace = pace
         plannedBand = band
     }
@@ -85,20 +92,7 @@ internal class ManualTimeline(
     }
 
     private fun section(band: IntRange, pace: Int, start: Long, phase: Double): Section {
-        val width = band.last - band.first
-        val score =
-            LayeredScore(
-                low = band.first,
-                high = band.last,
-                speed = pace,
-                floor = width,
-                anchor = 0,
-                memory = 8,
-                paceVariation = 0,
-                drift = false,
-                cycles = cycles,
-                layers = emptyList(),
-            )
+        val score = manualSweep(band, pace)
         val plan = requireNotNull(compileLayered(score, model))
         return Section(start, (phase * plan.periodMillis).roundToLong(), plan, band)
     }
@@ -135,3 +129,17 @@ internal class ManualTimeline(
         const val cycles = 8
     }
 }
+
+internal fun manualSweep(band: IntRange, pace: Int): LayeredScore =
+    LayeredScore(
+        low = band.first,
+        high = band.last,
+        speed = pace,
+        floor = band.last - band.first,
+        anchor = 0,
+        memory = 8,
+        paceVariation = 0,
+        drift = false,
+        cycles = 8,
+        layers = emptyList(),
+    )

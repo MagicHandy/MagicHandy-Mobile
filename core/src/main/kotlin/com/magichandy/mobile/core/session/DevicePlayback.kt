@@ -307,12 +307,16 @@ internal class DevicePlayback(
         }
     }
 
-    suspend fun pause(expected: Epoch) {
+    suspend fun pause(expected: Epoch, source: MotionSource = MotionSource.You) {
         val current = engine.state.value
         if (current.epoch != expected || current.members.isEmpty()) return
         if (current.journal?.intended == RunIntent.TestMotor) {
             engine.stop(null, expected)
-        } else safety.pause(expected, playback.position(engine.stream(expected)))
+        } else
+            safety.pause(
+                expected,
+                playback.position(engine.stream(expected)).copy(pausedBy = source),
+            )
     }
 
     suspend fun resume(expected: Epoch) {
@@ -387,7 +391,8 @@ internal class DevicePlayback(
                             commandedPace = commandedPace,
                             recentChanges = state.run.recordChanges(d.clock.now(), target, batch),
                         )
-                        .withPendingPace(engine.state.value, tempoLead),
+                        .withPendingPace(engine.state.value, tempoLead)
+                        .projectHold(engine.state.value, leadId),
                 devices = state.devices.copy(devices = rows),
                 banners = state.banners.filterNot { it is Banner.StartRefused },
             )

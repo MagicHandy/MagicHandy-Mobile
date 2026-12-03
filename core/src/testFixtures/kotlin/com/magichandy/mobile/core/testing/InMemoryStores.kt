@@ -8,6 +8,7 @@ import com.magichandy.mobile.core.api.FormResult
 import com.magichandy.mobile.core.api.PersonaId
 import com.magichandy.mobile.core.ports.ChatArchive
 import com.magichandy.mobile.core.ports.ChatStore
+import com.magichandy.mobile.core.ports.HoldFeedback
 import com.magichandy.mobile.core.ports.ModelCatalog
 import com.magichandy.mobile.core.ports.ModelStore
 import com.magichandy.mobile.core.ports.PersonaChange
@@ -28,6 +29,22 @@ import kotlinx.coroutines.flow.update
 
 /** In-process transactional chat and memory store for debug builds. */
 public class InMemoryChats : ChatStore {
+    private val holds = mutableMapOf<ChatId, HoldFeedback>()
+
+    override suspend fun holdFeedback(chat: ChatId): HoldFeedback =
+        synchronized(this) { holds[chat] ?: HoldFeedback() }
+
+    override suspend fun updateHoldFeedback(
+        chat: ChatId,
+        admitted: () -> Boolean,
+        edit: (HoldFeedback) -> HoldFeedback,
+    ) {
+        synchronized(this) {
+            if (chat in current.value.chats && admitted())
+                holds[chat] = edit(holds[chat] ?: HoldFeedback())
+        }
+    }
+
     private val current = MutableStateFlow(ChatArchive())
     internal var savedPersonas: Set<PersonaId> = emptySet()
 
@@ -85,6 +102,7 @@ public class InMemoryChats : ChatStore {
 
     override suspend fun clearAll(): Unit =
         synchronized(this) {
+            holds.clear()
             current.value = ChatArchive()
         }
 }

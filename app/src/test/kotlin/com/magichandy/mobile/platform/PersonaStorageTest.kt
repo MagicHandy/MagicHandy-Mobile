@@ -135,6 +135,7 @@ internal class PersonaStorageTest {
                         assertFalse("speaker" in row.getString(0))
                     }
                     it.execSQL("DROP TABLE personas")
+                    it.restoreLegacyMessages(pagingIndex = true)
                     it.execSQL("DELETE FROM room_master_table")
                     it.version = 2
                 }

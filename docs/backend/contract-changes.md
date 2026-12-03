@@ -1,5 +1,17 @@
 # UI contract changes
 
+## Motion and chat evidence, 2026-12-03
+
+| Addition | Behavior for callers |
+|---|---|
+| `AppState.motionFault` and `lastMotionFault` | The first drives the current interruption banner. The second retains the faulted run’s own Stop counts and bounded timing evidence across later runs. |
+| `MagicHandyCore.commandedPosition(device)` | A visible linear row can request up to 40 accepted command points on its stream clock. The default is unavailable. |
+| `RunState.hold`, `canEdge`, `canResumeMotion` and `adjustingHold` | Expose the accepted handoff, the prior return pace, participant eligibility and the status of an on-demand adjustment. |
+| `RunState.pausedBy` | Records who requested reversible Pause. An Autopilot pause is labeled on Chat and Live and waits for the person to resume. |
+| `MotionHold.isRequested`, `minimumPace` and `allowsAdjustment` | Chat and Live use the current hold, output-family floor and speed cap to label Resume and enable possible adjustments. A ready Advanced planner with reasoning can tune a manual hold before a chat has a saved message. |
+| `ChatEntry.Message.history` and `RetryHistory` | A verified quote carries its original user row and timestamp. A retry can only read earlier messages on the same selected connection. |
+| `AdjustHold`, `ClearNextHoldNote` and `AllowAutomaticHolds` | Separate the human adjustment, the pending next-press note and the planner’s saved permission for between-message control. |
+
 ## Personas and first-run setup, 2026-11-20
 
 The UI owner introduced the following additive declarations. The backend uses those declarations directly. The `Personality` data class also has a generated serializer for the two Room representations.

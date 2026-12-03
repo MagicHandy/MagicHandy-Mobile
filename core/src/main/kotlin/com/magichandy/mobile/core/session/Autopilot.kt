@@ -5,9 +5,11 @@ import com.magichandy.mobile.core.api.AppState
 import com.magichandy.mobile.core.api.AutopilotStatus
 import com.magichandy.mobile.core.api.BackendNotice
 import com.magichandy.mobile.core.api.Banner
+import com.magichandy.mobile.core.api.CapabilityLevel
 import com.magichandy.mobile.core.api.CheckIns
 import com.magichandy.mobile.core.api.ConnectionId
 import com.magichandy.mobile.core.api.ConnectionStatus
+import com.magichandy.mobile.core.api.HoldPhase
 import com.magichandy.mobile.core.api.MotionMode
 import com.magichandy.mobile.core.api.MotionSource
 import com.magichandy.mobile.core.api.PersonaRef
@@ -18,10 +20,12 @@ import com.magichandy.mobile.core.autopilot.Decision
 import com.magichandy.mobile.core.autopilot.PlanFacts
 import com.magichandy.mobile.core.autopilot.Planned
 import com.magichandy.mobile.core.autopilot.Timing
+import com.magichandy.mobile.core.chat.HoldDecision
 import com.magichandy.mobile.core.chat.vibration
 import com.magichandy.mobile.core.motion.EngineState
 import com.magichandy.mobile.core.motion.MotionEngine
 import com.magichandy.mobile.core.motion.WorkKind
+import com.magichandy.mobile.core.motion.canEdge
 import com.magichandy.mobile.core.ports.DiagnosticKind
 import com.magichandy.mobile.core.ports.DiagnosticReporter
 import com.magichandy.mobile.core.ports.Epoch
@@ -75,6 +79,81 @@ internal class Autopilot(
 
     fun edge(epoch: Epoch, on: Boolean) {
         edge.set(epoch, on, owner == epoch && !paused) { revision.value++ }
+    }
+
+    fun adjust(epoch: Epoch, gentler: Boolean) = edge.adjust(epoch, gentler)
+
+    fun clearNote() = edge.feedback.clear()
+
+    fun chatChanged() {
+        edge.feedback.chatChanged()
+        refresh()
+    }
+
+    fun pauseObserved(epoch: Epoch) {
+        val s = engine.state.value
+        if (s.epoch == epoch && s.pausedPosition != null)
+            edge.feedback.observed(
+                epoch,
+                true,
+                s.edgeRevision,
+                ui.value.run.commandedPace?.value ?: 0,
+            )
+    }
+
+    fun chatActivity() {
+        if (
+            ui.value.chat.reply is ReplyState.Interrupted ||
+                !engine.state.value.edgeRequested ||
+                d.models.state.value.let {
+                    it.models[it.chat]?.info?.let { info ->
+                        info.capability == CapabilityLevel.Advanced && info.isReasoningOn
+                    }
+                } != true
+        )
+            edge.suspendReturn()
+        revision.value++
+    }
+
+    suspend fun chatControl(epoch: Epoch, action: HoldDecision, message: String): Boolean {
+        val s = engine.state.value
+        if (s.epoch != epoch || s.members.isEmpty()) return false
+        when (action.control) {
+            "edge" -> {
+                if (s.pausedPosition != null || s.edgeRequested) return false
+                edge.set(epoch, true, owner == epoch && !paused, MotionSource.Chat) {
+                    revision.value++
+                }
+            }
+            "pause" -> {
+                if (s.pausedPosition == null) devices.playback.pause(epoch, MotionSource.Chat)
+                refresh()
+            }
+            "return" -> {
+                if (s.pausedPosition != null || !s.edgeRequested) return false
+                edge(epoch, false)
+            }
+            "keep" -> Unit
+            "clarify" -> edge.suspendReturn()
+            "gentler",
+            "faster" -> {
+                if (s.hold?.phase != HoldPhase.Holding) return false
+                return adjust(epoch, action.control == "gentler")
+            }
+            "next" -> {
+                val chat = ui.value.chat.chatId ?: return false
+                val roles = d.models.state.value
+                if (
+                    (roles.planner ?: roles.chat) != roles.chat ||
+                        action.note.isBlank() ||
+                        !message.contains(action.note)
+                )
+                    return false
+                edge.feedback.note(epoch, chat, action.note, action.entryPace)
+            }
+            else -> return false
+        }
+        return true
     }
 
     fun refresh() {
@@ -176,6 +255,7 @@ internal class Autopilot(
     }
 
     fun epochChanged(epoch: Epoch) {
+        edge.feedback.chatChanged()
         if (owner != null && owner != epoch) reset()
     }
 
@@ -302,7 +382,7 @@ internal class Autopilot(
                     status(AutopilotStatus.Active)
                 retryDelay = 2.seconds
                 clock.join()
-                if (!current(epoch, serial)) break
+                if (!current(epoch, serial) || model() != requestedModel) break
                 if (!before.sameMotion(engine.state.value)) continue
                 if (!apply(epoch, serial, step)) {
                     if (current(epoch, serial)) {
@@ -372,6 +452,25 @@ internal class Autopilot(
 
     private suspend fun apply(epoch: Epoch, serial: Long, step: Decision): Boolean {
         if (!current(epoch, serial)) return false
+        step.holdControl?.let { chosen ->
+            val info = model()?.info ?: return false
+            if (
+                !d.settings.state.value.values.allowAutomaticHolds ||
+                    info.capability != CapabilityLevel.Advanced ||
+                    !info.isReasoningOn ||
+                    !engine.state.value.canEdge() ||
+                    engine.state.value.edgeRequested ||
+                    ui.value.chat.reply is ReplyState.Streaming
+            )
+                return false
+            if (chosen == "edge")
+                edge.set(epoch, true, true, MotionSource.Autopilot) { revision.value++ }
+            else {
+                devices.playback.pause(epoch, MotionSource.Autopilot)
+                refresh()
+            }
+            return true
+        }
         if (step.tempo != null || step.air != 0) {
             val before = engine.state.value
             if (!devices.playback.applyTempo(epoch, step.tempo, step.air, MotionSource.Autopilot))
@@ -430,4 +529,12 @@ internal class Autopilot(
 }
 
 private fun EngineState.sameMotion(other: EngineState): Boolean =
-    score === other.score && tempo?.plan === other.tempo?.plan && airBalance == other.airBalance
+    score === other.score &&
+        tempo?.plan === other.tempo?.plan &&
+        airBalance == other.airBalance &&
+        epoch == other.epoch &&
+        streamGeneration == other.streamGeneration &&
+        edgeRevision == other.edgeRevision &&
+        members == other.members &&
+        owners == other.owners &&
+        journal?.runId == other.journal?.runId

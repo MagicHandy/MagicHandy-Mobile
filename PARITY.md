@@ -1,5 +1,7 @@
 # Parity with the desktop app
 
+The December 3, 2026 port adds the alpha.91–94 changes from desktop commit `d8b484be` for Cloud refill timing and faults, saved-message lookup, Edge handoffs, commanded-position display and opt-in Autopilot controls. The portable sampling goldens still use the earlier reference below. [Port scope and evidence](docs/reviews/2026-12-03-desktop-port-plan.md) · [Android behavior](docs/mobile-system-design.md#34-cloud-refill-and-motion-evidence)
+
 The reference is MagicHandy alpha.89, `1b80d72ee4b90a5ab80a9bb3fe373b1640388f80`. The refresh reviewed the six commits following `9a4c36cf`. The runtime changes are in `ccad3b72` and `5ca82261`. The remaining four commits merge the upstream changes and prepare the Windows release.
 
 The 0.1.6 motion review additionally compares each shipping Handy route, including the sparse Original Cloud fit and the normal Manual Start entry point. A separate 210-case atlas checks the actual configured sampling policies. Public-path tests count points in Cloud JSON and native Bluetooth packets. See the [motion review and residual difference](docs/reviews/2026-11-21-handy-motion-quality.md) and [reproduction tools](tools/motion-review/README.md).

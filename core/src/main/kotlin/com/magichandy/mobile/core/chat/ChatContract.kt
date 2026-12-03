@@ -159,7 +159,12 @@ internal object ChatContract {
                     )
                     .addTo(prompt)
             else prompt.messages
-        return ModelRequest(admitted, spec.schema, outputAllowance = output)
+        return ModelRequest(
+            admitted,
+            spec.schema,
+            outputAllowance = output,
+            historyMessagesDropped = prompt.historyMessagesDropped,
+        )
     }
 
     private fun boundedRequests(rows: JsonArray): JsonArray {

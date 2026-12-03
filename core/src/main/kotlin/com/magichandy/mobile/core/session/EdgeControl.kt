@@ -3,22 +3,30 @@ package com.magichandy.mobile.core.session
 
 import com.magichandy.mobile.core.CoreDependencies
 import com.magichandy.mobile.core.api.AppState
+import com.magichandy.mobile.core.api.CapabilityLevel
+import com.magichandy.mobile.core.api.HoldPhase
 import com.magichandy.mobile.core.api.MotionSource
+import com.magichandy.mobile.core.api.ReplyState
+import com.magichandy.mobile.core.api.hasHoldPlanner
 import com.magichandy.mobile.core.autopilot.edgePlan
+import com.magichandy.mobile.core.autopilot.holdAdjustment
 import com.magichandy.mobile.core.motion.MotionEngine
+import com.magichandy.mobile.core.motion.WorkKind
 import com.magichandy.mobile.core.ports.Epoch
+import com.magichandy.mobile.core.ports.HoldAdjustment
 import com.magichandy.mobile.core.ports.PlanningProvider
 import com.magichandy.mobile.core.ports.current
 import com.magichandy.mobile.core.score.LayeredScore
 import com.magichandy.mobile.core.score.TempoScore
 import com.magichandy.mobile.core.score.atSpeed
 import com.magichandy.mobile.core.score.holding
+import java.io.IOException
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -26,19 +34,31 @@ internal class EdgeControl(
     private val d: CoreDependencies,
     private val engine: MotionEngine,
     private val devices: Devices,
-    private val ui: StateFlow<AppState>,
+    private val ui: MutableStateFlow<AppState>,
 ) {
+    val feedback = EdgeFeedback(d, engine, ui)
     private var returnJob: Job? = null
+    private var nudgeJob: Job? = null
 
     fun suspendReturn() {
         returnJob?.cancel()
         returnJob = null
+        nudgeJob?.cancel()
+        nudgeJob = null
     }
 
-    fun set(epoch: Epoch, on: Boolean, automatic: Boolean, changed: () -> Unit) {
+    fun set(
+        epoch: Epoch,
+        on: Boolean,
+        automatic: Boolean,
+        source: MotionSource = MotionSource.You,
+        changed: () -> Unit,
+    ) {
         suspendReturn()
         val before = engine.state.value
-        val model = d.models.state.value.let { it.models[it.planner ?: it.chat] }
+        val roles = d.models.state.value
+        val model = roles.models[roles.planner ?: roles.chat]
+        val bounds = ui.value.run.limits
         val native = before.tempo
         val previous =
             if (native == null) before.score?.score?.speed ?: ui.value.run.commandedPace?.value ?: 0
@@ -46,7 +66,26 @@ internal class EdgeControl(
                 native.plan
                     .level((d.clock.elapsed() - native.since).inWholeMilliseconds)
                     .roundToInt()
-        engine.setEdge(epoch, on)
+        val chat = ui.value.chat.chatId
+        val through = ui.value.chat.entries.lastOrNull()?.id
+        val note = if (source == MotionSource.You) feedback.pending(epoch, chat) else null
+        val allowed = ui.value.run.limits.topSpeed.value
+        val entry = note?.pace?.takeIf { it > 0 }?.coerceAtMost(minOf(previous, allowed))
+        engine.holds.setEdge(
+            epoch,
+            on,
+            previous.takeIf { it > 0 }?.coerceAtMost(if (native == null) allowed else 100) ?: 25,
+            source,
+            entry,
+        )
+        val revision = engine.state.value.edgeRevision
+        if (
+            on &&
+                !before.edgeRequested &&
+                engine.state.value.edgeRequested &&
+                source == MotionSource.You
+        )
+            feedback.observed(epoch, false, revision, previous)
         changed()
         if (
             !on ||
@@ -60,14 +99,21 @@ internal class EdgeControl(
         val provider = d.provider(model) as? PlanningProvider ?: return
         val limit =
             if (native != null) previous else minOf(previous, ui.value.run.limits.topSpeed.value)
-        val holding = (previous * 0.4).roundToInt().coerceIn(1, 20)
+        val holding = engine.state.value.hold?.holdPace?.value ?: return
         fun current(): Boolean =
             engine.state.value.let {
                 it.epoch == epoch &&
                     it.journal?.runId == before.journal?.runId &&
                     it.edgeRequested &&
                     it.pausedPosition == null &&
-                    it.streamGeneration == before.streamGeneration
+                    it.streamGeneration == before.streamGeneration &&
+                    it.edgeRevision == revision &&
+                    ui.value.chat.chatId == chat &&
+                    d.models.state.value.chat == roles.chat &&
+                    ui.value.run.limits == bounds &&
+                    d.models.state.value.let { catalog ->
+                        catalog.models[catalog.planner ?: catalog.chat]
+                    } == model
             }
         returnJob =
             engine.launchWork(
@@ -79,16 +125,45 @@ internal class EdgeControl(
                     try {
                         withTimeoutOrNull(25.seconds) {
                             withContext(d.dispatchers.io) {
-                                edgePlan(provider, previous, holding, limit, native != null)
+                                val memory =
+                                    chat
+                                        ?.let {
+                                            feedback.context(
+                                                it,
+                                                model,
+                                                native != null,
+                                                note?.text,
+                                                through,
+                                            )
+                                        }
+                                        .orEmpty()
+                                if (!current()) return@withContext null
+                                edgePlan(
+                                    provider,
+                                    previous,
+                                    holding,
+                                    limit,
+                                    native != null,
+                                    memory,
+                                )
                             }
                         }
                     } catch (_: java.io.IOException) {
                         null
                     } ?: return@launchWork
-                delay(plan.seconds.seconds)
+                var remaining = plan.seconds.seconds
+                engine.state.first { !current() || it.hold?.phase == HoldPhase.Holding }
+                while (remaining.isPositive() && current()) {
+                    ui.first { it.chat.reply !is ReplyState.Streaming }
+                    val started = d.clock.elapsed()
+                    withTimeoutOrNull(remaining) {
+                        ui.first { it.chat.reply is ReplyState.Streaming }
+                    }
+                    remaining -= d.clock.elapsed() - started
+                }
                 if (!current()) return@launchWork
                 if (native != null) {
-                    engine.setEdge(epoch, false)
+                    engine.holds.setEdge(epoch, false)
                     if (plan.gentle)
                         devices.playback.applyTempo(
                             epoch,
@@ -122,5 +197,92 @@ internal class EdgeControl(
                 }
                 changed()
             }
+    }
+
+    fun adjust(epoch: Epoch, gentler: Boolean): Boolean {
+        val before = engine.state.value
+        val hold = before.hold ?: return false
+        if (
+            !before.edgeRequested ||
+                hold.phase != HoldPhase.Holding ||
+                before.pausedPosition != null ||
+                before.adjustingHold ||
+                before.epoch != epoch
+        )
+            return false
+        val chat = ui.value.chat.chatId
+        val through = ui.value.chat.entries.lastOrNull()?.id
+        val catalog = d.models.state.value
+        val model = catalog.models[catalog.planner ?: catalog.chat] ?: return false
+        val limits = ui.value.run.limits
+        // Native tempo is a semantic level. The owner applies the physical cap when mapping it.
+        val ceiling = if (before.tempo != null) hold.returnPace else limits.topSpeed
+        if (
+            model.info.capability != CapabilityLevel.Advanced ||
+                !model.info.isReasoningOn ||
+                !ui.value.models.hasHoldPlanner ||
+                !hold.allowsAdjustment(gentler, ceiling) ||
+                ui.value.run.hold?.allowsAdjustment(gentler, limits.topSpeed) != true
+        )
+            return false
+        val provider = d.provider(model) as? PlanningProvider ?: return false
+        val revision = before.edgeRevision
+        val maximum = minOf(hold.returnPace.value, ceiling.value)
+        fun current(): Boolean {
+            val state = ui.value
+            val roles = d.models.state.value
+            val motion = engine.state.value
+            return motion.epoch == epoch &&
+                motion.edgeRevision == revision &&
+                state.chat.chatId == chat &&
+                state.run.limits == limits &&
+                roles.chat == catalog.chat &&
+                roles.models[roles.planner ?: roles.chat] == model &&
+                state.models.hasHoldPlanner &&
+                model.hasRoute(d.network.observe().value)
+        }
+        suspendReturn()
+        engine.holds.nudgePending(epoch, revision, true)
+        nudgeJob =
+            engine.launchWork(epoch, WorkKind.Planner, d.dispatchers.session) {
+                try {
+                    val next =
+                        withTimeoutOrNull(25.seconds) {
+                            withContext(d.dispatchers.io) {
+                                val memory =
+                                    chat
+                                        ?.let {
+                                            feedback.context(
+                                                it,
+                                                model,
+                                                before.tempo != null,
+                                                null,
+                                                through,
+                                            )
+                                        }
+                                        .orEmpty()
+                                if (!current()) return@withContext null
+                                holdAdjustment(
+                                    provider,
+                                    hold.holdPace.value,
+                                    maximum,
+                                    gentler,
+                                    memory,
+                                )
+                            }
+                        } ?: return@launchWork
+                    if (!current() || next == hold.holdPace.value) return@launchWork
+                    if (engine.holds.nudge(epoch, revision, next) && chat != null)
+                        feedback.applied(
+                            epoch,
+                            chat,
+                            revision + 1,
+                            HoldAdjustment(hold.holdPace.value, next, before.tempo != null),
+                        )
+                } catch (_: IOException) {} finally {
+                    engine.holds.nudgePending(epoch, revision, false)
+                }
+            }
+        return true
     }
 }

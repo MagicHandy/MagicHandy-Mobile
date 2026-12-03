@@ -2,7 +2,10 @@
 package com.magichandy.mobile.core.motion
 
 import com.magichandy.mobile.core.CoreDependencies
+import com.magichandy.mobile.core.api.ConnectionKind
+import com.magichandy.mobile.core.api.HoldPhase
 import com.magichandy.mobile.core.api.Limits
+import com.magichandy.mobile.core.api.MotionFaultKind
 import com.magichandy.mobile.core.api.Percent
 import com.magichandy.mobile.core.ports.DeviceTransport
 import com.magichandy.mobile.core.ports.DiagnosticKind
@@ -109,6 +112,18 @@ internal class ManualPlayback(private val d: CoreDependencies, private val engin
         var previousTarget: ManualTarget? = null
         var acceptedTail = Duration.ZERO
         var origin = d.clock.elapsed()
+        val cloud = !test && owners.singleOrNull()?.device?.connection == ConnectionKind.HandyCloud
+        val recovery =
+            owners
+                .singleOrNull()
+                ?.takeIf { cloud }
+                ?.let { owner ->
+                    owner.bufferedRecovery?.let {
+                        CloudStreamRecovery(d, engine, stream, owner, it)
+                    }
+                }
+        val handoff = HoldHandoff(d, engine, stream, buffered)
+        var wakeLateness = Duration.ZERO
         while (engine.state.value.plays(stream)) {
             // The OS can resume this coroutine after the previously accepted buffer ran dry.
             // Do not append to an expired HSP timeline or replay Play to hide an underrun.
@@ -117,32 +132,51 @@ internal class ManualPlayback(private val d: CoreDependencies, private val engin
                     buffered.any { it.bufferedTiming != null } &&
                     d.clock.elapsed() - origin >= acceptedTail
             )
-                return engine.stop(null, stream = stream)
+                return engine.stop(null, stream = stream, faultKind = MotionFaultKind.Starved)
             val limits = d.settings.state.value.values.limits
+            val selected = engine.state.value
             val target =
-                timeline.update(
-                    engine.state.value,
-                    limits,
-                    test,
-                    maxOf(
-                        sampler.nextSampleMillis,
-                        linear.values.maxOfOrNull { it.nextMillis } ?: 0,
-                    ),
-                    (d.clock.elapsed() - origin).inWholeMilliseconds,
-                ) ?: return engine.stop(null, stream = stream)
+                try {
+                    timeline.update(
+                        selected,
+                        limits,
+                        test,
+                        maxOf(
+                            sampler.nextSampleMillis,
+                            linear.values.maxOfOrNull { it.nextMillis } ?: 0,
+                        ),
+                        (d.clock.elapsed() - origin).inWholeMilliseconds,
+                    )
+                        ?: return engine.stop(
+                            null,
+                            stream = stream,
+                            faultKind = MotionFaultKind.MotionRejected,
+                        )
+                } catch (_: HoldUnavailable) {
+                    engine.holds.declineHold(stream, selected.edgeRevision)
+                    continue
+                }
             val batch: MotionBatch
             val linearBatches: Map<LinearSampling, MotionBatch>
             try {
                 batch =
                     nextBatch(
-                        sampler,
-                        timeline,
-                        previous == null,
-                        limits,
-                        target.pace,
-                        test,
-                        refillLead(buffered),
-                    )
+                            sampler,
+                            timeline,
+                            previous == null,
+                            limits,
+                            target.pace,
+                            test,
+                            refillLead(buffered, cloud, wakeLateness),
+                        )
+                        .copy(
+                            holdRevision =
+                                selected.edgeRevision.takeIf { selected.hold != null } ?: -1,
+                            handoffMillis = timeline.handoffMillis,
+                            settledMillis = timeline.settledMillis,
+                            mayRecoverStarvation = recovery != null && previous != null,
+                            targetRevision = selected.edgeRevision,
+                        )
                 linearBatches = linear.mapValues { (_, fit) ->
                     batch.copy(
                         linearPoints =
@@ -151,7 +185,11 @@ internal class ManualPlayback(private val d: CoreDependencies, private val engin
                 }
             } catch (_: IllegalArgumentException) {
                 DiagnosticReporter.record(DiagnosticKind.TransportWriteFailed)
-                return engine.stop(null, stream = stream)
+                return engine.stop(
+                    null,
+                    stream = stream,
+                    faultKind = MotionFaultKind.MotionRejected,
+                )
             }
             if (batch.isFirst && !prepare(stream, owners, batch, onStoppedAway)) return
             val linked = batch.isFirst && owners.size > 1 && buffered.any { it.linkedStart != null }
@@ -175,7 +213,7 @@ internal class ManualPlayback(private val d: CoreDependencies, private val engin
                     linearBatches = linearBatches,
                 ) || !engine.state.value.plays(stream)
             ) {
-                engine.stop(null, stream = stream)
+                engine.stop(null, stream = stream, faultKind = MotionFaultKind.DeliveryUncertain)
                 return
             }
             if (previous == null) {
@@ -186,7 +224,25 @@ internal class ManualPlayback(private val d: CoreDependencies, private val engin
                     initialPosition.copy(timeline = timeline, origin = origin),
                 )
             }
+            val arrived = d.clock.elapsed() - origin
+            if (recovery != null && !batch.isFirst) {
+                val adjusted = recovery.realign(batch.frames.last().timeMillis, origin) ?: return
+                if (adjusted != origin) {
+                    origin = adjusted
+                    playing.value
+                        ?.takeIf { it.stream == stream }
+                        ?.let { playing.compareAndSet(it, it.copy(origin = adjusted)) }
+                }
+            }
+            engine.playbackEvidence.acceptedBatch(
+                stream,
+                buffered,
+                batch,
+                origin,
+                if (previous == null) null else (acceptedTail - arrived).inWholeMilliseconds,
+            )
             timed.append(batch, origin)
+            if (selected.hold?.phase != HoldPhase.Unavailable) handoff.accepted(batch, origin)
             if (previous != limits || previousTarget != target) commanded(batch, target)
             previousTarget = target
             previous = limits
@@ -194,18 +250,26 @@ internal class ManualPlayback(private val d: CoreDependencies, private val engin
             acceptedTail = batch.frames.last().timeMillis.milliseconds
             val lead = acceptedTail - (d.clock.elapsed() - origin)
             if (lead <= 0.milliseconds) {
-                engine.stop(null, stream = stream)
+                engine.stop(null, stream = stream, faultKind = MotionFaultKind.Starved)
                 return
             }
-            delay((lead - refillLead(buffered)).coerceAtLeast(Duration.ZERO))
+            val sleep =
+                (lead - refillLead(buffered, cloud, wakeLateness)).coerceAtLeast(Duration.ZERO)
+            val due = d.clock.elapsed() + sleep
+            delay(sleep)
+            wakeLateness = (d.clock.elapsed() - due).coerceIn(Duration.ZERO, 250.milliseconds)
         }
     }
 
-    private fun refillLead(owners: List<DeviceTransport>): Duration {
+    private fun refillLead(
+        owners: List<DeviceTransport>,
+        cloud: Boolean,
+        wakeLateness: Duration,
+    ): Duration {
         val trip =
             owners.mapNotNull { it.bufferedTiming?.recentCommandLatency }.maxOrNull()
                 ?: Duration.ZERO
-        // Desktop's 250 ms delivery margin plus its 200 ms dispatch interval, with the HSP floor.
+        if (cloud) return 2500.milliseconds + trip.coerceAtMost(1000.milliseconds) + wakeLateness
         return (trip + 450.milliseconds).coerceIn(1500.milliseconds, 2000.milliseconds)
     }
 
@@ -220,7 +284,9 @@ internal class ManualPlayback(private val d: CoreDependencies, private val engin
     ): MotionBatch {
         val frames = buildList {
             addAll(sampler.nextChunk())
-            if (first && last().timeMillis < lead.inWholeMilliseconds) addAll(sampler.nextChunk())
+            while (first && last().timeMillis < lead.inWholeMilliseconds) addAll(
+                sampler.nextChunk()
+            )
         }
         // Slow strokes can have no fitted knot between zero and the test deadline.
         // Timed owners still need valid coverage right up to that deadline.

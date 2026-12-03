@@ -94,6 +94,7 @@ fun AppSettingsScreen(
     onOpenModels: () -> Unit,
     modifier: Modifier = Modifier,
     voice: VoiceUi = VoiceUi.None,
+    onOpenFault: () -> Unit = {},
 ) {
     val dimens = MagicHandyTheme.dimens
     Column(
@@ -158,6 +159,14 @@ fun AppSettingsScreen(
             StopTileRow(links.requestStopTile, observed = state.app.isStopTileAdded)
         }
         Section(R.string.app_data) {
+            state.lastMotionFault?.let { fault ->
+                SettingRow(
+                    label = stringResource(R.string.last_motion_fault),
+                    value = Words.clockTime(fault.at),
+                    onClick = onOpenFault,
+                    isFirst = true,
+                )
+            }
             // The report is built only when asked for, and its text never shows here.
             SettingRow(
                 label = stringResource(R.string.app_diagnostics),

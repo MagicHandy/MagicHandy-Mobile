@@ -34,7 +34,7 @@ internal class BufferedSampler(
         for (windows in 2..3) {
             val end = start + windows * 1000
             val mandatory = plan.knotTimes(start, end)
-            val fitted = fitWindow(start, end, mandatory)
+            val fitted = fitWindow(start, end, mandatory, tail)
             val crossing = fitted.indexOfFirst { it.timeMillis >= tail }
             val cutoff = if (crossing < 0) fitted.lastIndex else crossing
             val natural =
@@ -51,7 +51,12 @@ internal class BufferedSampler(
         error("Missing final lookahead window")
     }
 
-    private fun fitWindow(start: Long, end: Long, mandatory: Set<Long>): List<CurvePoint> {
+    private fun fitWindow(
+        start: Long,
+        end: Long,
+        mandatory: Set<Long>,
+        requiredThrough: Long,
+    ): List<CurvePoint> {
         val interval = maxOf(5L, (end - start + 511) / 512)
         val times = mandatory.toSortedSet()
         times += start
@@ -59,14 +64,46 @@ internal class BufferedSampler(
             at
         val previous = last
         val reference = listOfNotNull(previous) + times.map(plan::sampleAt)
-        val tolerance =
-            if (fit != BufferedFit.Precise && plan is ContinuousPath && plan.usesWireTiming)
-                plan.sparsePositionTolerance(reference.first().timeMillis, end)
-            else precisePositionTolerance
+        fun span(from: Int, to: Int, prior: CurvePoint?, tolerance: Double) =
+            fitSpan(reference.subList(from, to + 1), mandatory, prior, tolerance, requiredThrough)
+        if (fit == BufferedFit.Precise || plan !is ContinuousPath || !plan.usesWireTiming) {
+            return span(0, reference.lastIndex, previous, precisePositionTolerance)
+        }
+        val whole = plan.sparsePositionTolerance(reference.first().timeMillis, end)
+        if (whole > precisePositionTolerance) return span(0, reference.lastIndex, previous, whole)
+
+        // A precise joining stroke can share a lookahead with several ordinary reversals.
+        // Split only where the tolerance changes and keep the shared, mandatory endpoint once.
+        return buildList {
+            var first = 0
+            var anchor = 0
+            var tolerance = whole
+            for (i in 1..reference.lastIndex) {
+                val at = reference[i].timeMillis
+                if (i != reference.lastIndex && at !in mandatory) continue
+                val next = plan.sparsePositionTolerance(reference[anchor].timeMillis, at)
+                if (anchor > first && next != tolerance) {
+                    addAll(span(first, anchor, lastOrNull() ?: previous, tolerance))
+                    first = anchor
+                }
+                anchor = i
+                tolerance = next
+            }
+            addAll(span(first, reference.lastIndex, lastOrNull() ?: previous, tolerance))
+        }
+    }
+
+    private fun fitSpan(
+        reference: List<CurvePoint>,
+        mandatory: Set<Long>,
+        previous: CurvePoint?,
+        tolerance: Double,
+        requiredThrough: Long,
+    ): List<CurvePoint> {
         val firstPass = simplify(reference, mandatory, quantize = false, tolerance)
         val fitted = simplify(firstPass, mandatory, quantize = true, tolerance + 0.5)
         if (plan is ContinuousPath && plan.usesWireTiming)
-            return WireTiming(reference, mandatory, plan, tolerance)
+            return WireTiming(reference, mandatory, plan, tolerance, requiredThrough)
                 .fit(
                     fitted,
                     previous,

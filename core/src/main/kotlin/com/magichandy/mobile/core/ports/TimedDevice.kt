@@ -19,6 +19,8 @@ internal constructor(
     public val tempo: Percent,
     public val airRevision: Long = 0,
     public val airSteps: Int = 0,
+    /** Change in the user-owned hold for which this timed output is being acknowledged. */
+    public val holdRevision: Long = -1,
 ) {
     /** Linear interpolation of the actual quantized wire positions. */
     public fun position(timeMillis: Long): Double {
@@ -67,6 +69,9 @@ internal constructor(
 
 /** The engine owns this device's cadence and leases every native operation, including on Stop. */
 public interface TimedDevice : DeviceTransport {
+    /** Map the semantic motor level through this owner's current mechanical range, without I/O. */
+    public fun nativeTempo(level: Percent, limits: Limits): Percent? = null
+
     /** Never catch up by bursting commands after a late tick. */
     public val interval: Duration
 

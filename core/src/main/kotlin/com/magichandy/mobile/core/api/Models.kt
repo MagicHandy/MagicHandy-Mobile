@@ -53,6 +53,17 @@ public data class ModelConnection(
     public val reasoningEffort: ReasoningEffort? = null,
 )
 
+/** The selected planning role has a ready Advanced connection with reasoning enabled. */
+public val ModelsState.hasHoldPlanner: Boolean
+    get() =
+        connections
+            .firstOrNull { it.id == (plannerConnection ?: chatConnection) }
+            ?.let {
+                it.status == ConnectionStatus.Ready &&
+                    it.capability == CapabilityLevel.Advanced &&
+                    it.isReasoningOn
+            } == true
+
 /** The v1 providers (plan §9.1). */
 public enum class ProviderKind {
     ChatGpt,

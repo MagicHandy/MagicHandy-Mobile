@@ -89,6 +89,10 @@ internal class MobileSession(dependencies: CoreDependencies) : MagicHandyCore {
                 )
         )
     override val state = ui.asStateFlow()
+
+    override fun commandedPosition(device: DeviceId) =
+        engine.playbackEvidence.commandedPosition(device)
+
     private val devices = Devices(d, engine, safety, ui, ::record)
     private val setup = DeviceSetup(d, ui, devices, engine, safety)
     private val servers = ServerSetup(d, ui)
@@ -121,6 +125,9 @@ internal class MobileSession(dependencies: CoreDependencies) : MagicHandyCore {
     override suspend fun submit(intent: FormIntent) = forms.submissions.submit(intent)
 
     init {
+        d.scope.launch(d.dispatchers.io) {
+            diagnostics.observeFaultArchive(engine.state, ui, ::record)
+        }
         d.awaitStorage?.let { load ->
             d.scope.launch(d.dispatchers.session) {
                 try {
@@ -225,6 +232,7 @@ internal class MobileSession(dependencies: CoreDependencies) : MagicHandyCore {
                             old.style != preferences.style ||
                             old.limits != preferences.limits ||
                             old.checkIns != preferences.checkIns ||
+                            old.allowAutomaticHolds != preferences.allowAutomaticHolds ||
                             old.frequency != preferences.frequency ||
                             old.finishAfter != preferences.finishAfter ||
                             old.memoryOn != preferences.memoryOn ||
@@ -266,7 +274,7 @@ internal class MobileSession(dependencies: CoreDependencies) : MagicHandyCore {
             ui.map { it.chat.reply is ReplyState.Streaming }
                 .distinctUntilChanged()
                 .drop(1)
-                .collect { autopilot.refresh() }
+                .collect { autopilot.chatActivity() }
         }
         observeConnectivity(d, engine, devices, safety, ui, chat, autopilot)
         d.devices.configuration?.let { cfg ->
@@ -426,12 +434,12 @@ internal class MobileSession(dependencies: CoreDependencies) : MagicHandyCore {
             UserIntent.AcknowledgeCoyoteNotes -> patch(PreferenceField.CoyoteNotes.edit(true))
             is UserIntent.SendMessage -> {
                 chat.send(epoch, intent.text)
-                autopilot.refresh()
+                autopilot.chatActivity()
             }
             is UserIntent.SendVoiceMessage -> {
                 if (intent.stopEpoch == epoch.value && intent.chat == ui.value.chat.chatId) {
                     chat.send(epoch, intent.text)
-                    autopilot.refresh()
+                    autopilot.chatActivity()
                 }
             }
             is UserIntent.LoadOlderMessages ->
@@ -440,10 +448,20 @@ internal class MobileSession(dependencies: CoreDependencies) : MagicHandyCore {
                 }
             UserIntent.SendAgain -> {
                 chat.send(epoch, null, retry = true)
-                autopilot.refresh()
+                autopilot.chatActivity()
             }
-            UserIntent.NewChat -> chat.newChat()
-            is UserIntent.OpenChat -> chat.open(intent.chat)
+            is UserIntent.RetryHistory -> {
+                chat.send(epoch, null, failedLookup = intent.reply)
+                autopilot.chatActivity()
+            }
+            UserIntent.NewChat -> {
+                chat.newChat()
+                autopilot.chatChanged()
+            }
+            is UserIntent.OpenChat -> {
+                chat.open(intent.chat)
+                autopilot.chatChanged()
+            }
             UserIntent.StartMotion -> devices.playback.start(epoch, null)
             UserIntent.ResumeMotion -> {
                 devices.playback.resume(epoch)
@@ -451,10 +469,16 @@ internal class MobileSession(dependencies: CoreDependencies) : MagicHandyCore {
             }
             is UserIntent.TestMotion -> devices.playback.start(epoch, intent.device)
             UserIntent.PauseMotion -> {
+                val already = engine.state.value.pausedPosition != null
                 devices.playback.pause(epoch)
+                if (!already) autopilot.pauseObserved(epoch)
                 autopilot.refresh()
             }
             is UserIntent.SetEdge -> autopilot.edge(epoch, intent.isOn)
+            is UserIntent.AdjustHold -> autopilot.adjust(epoch, intent.gentler)
+            UserIntent.ClearNextHoldNote -> autopilot.clearNote()
+            is UserIntent.AllowAutomaticHolds ->
+                patch(PreferenceField.AutomaticHolds.edit(intent.allowed))
             is UserIntent.StepLimit -> step(intent)
             is UserIntent.Connect -> devices.connect(intent.device)
             is UserIntent.RetryConnection -> devices.retryConnection(intent.device)
@@ -470,7 +494,10 @@ internal class MobileSession(dependencies: CoreDependencies) : MagicHandyCore {
             UserIntent.ReconnectDevices -> devices.reconnectSaved()
             is UserIntent.SetMemory -> patch(PreferenceField.Memory.edit(intent.isOn))
             UserIntent.ClearMemory -> d.chats.clearMemory(d.settings.state.value.activePersona.id)
-            UserIntent.DeleteAllChatsAndMemory -> chat.clearAll()
+            UserIntent.DeleteAllChatsAndMemory -> {
+                chat.clearAll()
+                autopilot.chatChanged()
+            }
             is UserIntent.SetPalette -> patch(PreferenceField.PaletteChoice.edit(intent.palette))
             is UserIntent.SetLanguage -> patch(PreferenceField.Language.edit(intent.language))
             is UserIntent.SetVoiceModel ->

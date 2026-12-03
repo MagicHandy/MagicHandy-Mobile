@@ -10,6 +10,8 @@ public data class ModelRequest(
     public val preserveTail: Int = 1,
     /** Output tokens reserved by the composer. A provider may already require a higher floor. */
     public val outputAllowance: Int = 0,
+    /** Previously committed dialogue trimmed during provider budget admission. */
+    public val historyMessagesDropped: Int = 0,
 )
 
 /** Providers negotiating a response contract. Raw model JSON is private to the validator. */

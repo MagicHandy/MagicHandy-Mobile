@@ -1,5 +1,6 @@
 package com.magichandy.mobile.core.ports
 
+import com.magichandy.mobile.core.api.MotionFault
 import kotlin.time.Instant
 import kotlinx.coroutines.flow.StateFlow
 
@@ -43,6 +44,11 @@ public data class DiagnosticEvent(public val at: Instant, public val kind: Diagn
 
 /** A capped rotating event ring in production. Called off the Stop and output paths. */
 public fun interface DiagnosticsSink {
+    /** Read and atomically replace the single redacted fault archive off the output lane. */
+    public suspend fun lastFault(): MotionFault? = null
+
+    public suspend fun saveFault(fault: MotionFault) {}
+
     /** Read a bounded suffix in chronological order. */
     public suspend fun recent(limit: Int): List<DiagnosticEvent> = emptyList()
 

@@ -137,6 +137,8 @@ $env:JAVA_HOME = "$env:LOCALAPPDATA\Programs\Android Studio\jbr"
 | [docs/backend/wiring.md](backend/wiring.md) | Wiring the debug composition root and Android platform ports |
 | [docs/backend/contract-changes.md](backend/contract-changes.md) & [proposals.md](backend/proposals.md) | Additive `core.api` updates and Android integration proposals |
 | [docs/reviews/2026-11-19-ui-fidelity-and-implementation-review.md](reviews/2026-11-19-ui-fidelity-and-implementation-review.md) | 2026-11-19 UI fidelity pass, implementation review triage and its decisions |
+| [Desktop changes to bring to Android](reviews/2026-12-03-desktop-port-plan.md) | Port priorities, Android implementation gaps and acceptance tests for Windows alpha.91–94 against Android 0.1.9 |
+| [Android motion smoothness after the desktop port](reviews/2026-12-03-motion-smoothness.md) | Measured point density during edits, Edge turnaround time and ten-minute playback across 210 cases |
 | [PARITY.md](../PARITY.md) | Mapping from the Kotlin code back to the desktop Go code at alpha.89 (`1b80d72e`) |
 
 ## Contributing and agent rules

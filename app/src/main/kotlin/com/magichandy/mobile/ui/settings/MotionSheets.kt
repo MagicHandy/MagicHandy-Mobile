@@ -15,6 +15,7 @@ import com.magichandy.mobile.core.api.CheckIns
 import com.magichandy.mobile.core.api.ConnectionId
 import com.magichandy.mobile.core.api.MotionStyle
 import com.magichandy.mobile.core.api.UserIntent
+import com.magichandy.mobile.core.api.hasHoldPlanner
 import com.magichandy.mobile.ui.components.Hint
 import com.magichandy.mobile.ui.components.Segment
 import com.magichandy.mobile.ui.components.Segmented
@@ -103,6 +104,28 @@ internal fun AutopilotPage(state: AppState, nav: AppNavigator, onIntent: (UserIn
         onClick = { nav.pushSheet(SheetPage.PlannerModel) },
         isFirst = false,
     )
+    Block(isFirst = false) {
+        Text(stringResource(R.string.auto_edge_permission), style = MagicHandyTheme.type.body)
+        if (state.models.hasHoldPlanner || autopilot.allowAutomaticHolds)
+            Segmented(
+                segments =
+                    listOf(
+                        Segment(false, stringResource(R.string.off)),
+                        Segment(true, stringResource(R.string.on)),
+                    ),
+                selected = autopilot.allowAutomaticHolds,
+                onSelect = {
+                    if (!it || state.models.hasHoldPlanner)
+                        onIntent(UserIntent.AllowAutomaticHolds(it))
+                },
+            )
+        Hint(
+            stringResource(
+                if (state.models.hasHoldPlanner) R.string.auto_edge_hint
+                else R.string.auto_edge_requires
+            )
+        )
+    }
 }
 
 @Composable

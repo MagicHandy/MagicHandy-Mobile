@@ -6,9 +6,15 @@ import com.magichandy.mobile.core.api.AppState
 import com.magichandy.mobile.core.api.DeviceId
 import com.magichandy.mobile.core.api.DiagnosticsReport
 import com.magichandy.mobile.core.api.StopReceipt
+import com.magichandy.mobile.core.motion.EngineState
+import com.magichandy.mobile.core.ports.DiagnosticKind
 import com.magichandy.mobile.core.ports.Epoch
 import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
@@ -47,6 +53,33 @@ internal class DiagnosticsExport(private val d: CoreDependencies) {
         }
     }
 
+    suspend fun observeFaultArchive(
+        engine: StateFlow<EngineState>,
+        ui: MutableStateFlow<AppState>,
+        record: (DiagnosticKind) -> Unit,
+    ) {
+        try {
+            d.diagnostics.lastFault()?.let { saved ->
+                ui.update {
+                    if (it.lastMotionFault == null) it.copy(lastMotionFault = saved) else it
+                }
+            }
+        } catch (_: IOException) {
+            record(DiagnosticKind.StoreUnavailable)
+        }
+        engine
+            .map { it.fault }
+            .filterNotNull()
+            .distinctUntilChanged()
+            .collect { fault ->
+                try {
+                    d.diagnostics.saveFault(fault)
+                } catch (_: IOException) {
+                    record(DiagnosticKind.StoreUnavailable)
+                }
+            }
+    }
+
     suspend fun report(state: AppState): DiagnosticsReport =
         withContext(d.dispatchers.io) {
             val out = StringBuilder()
@@ -63,6 +96,45 @@ internal class DiagnosticsExport(private val d: CoreDependencies) {
             line("App version " + version)
             d.androidApi?.let { line("Android API " + it) }
             line("Run " + state.run.phase.name + "  Autopilot " + state.autopilot.status.name)
+            state.lastMotionFault?.let { fault ->
+                line(
+                    "Last motion fault " +
+                        fault.at.toEpochMilliseconds() +
+                        " " +
+                        fault.kind.name +
+                        " " +
+                        fault.routes.joinToString { it.name }
+                )
+                line(
+                    "  Stop confirmed=" +
+                        fault.confirmed +
+                        " unconfirmed=" +
+                        fault.unconfirmed +
+                        " pending=" +
+                        fault.pending
+                )
+                fault.acceptedTailMillis?.let { line("  Accepted tail (ms) " + it) }
+                fault.marginMillis?.let { line("  Previous tail margin (ms) " + it) }
+                fault.remainingAtStopMillis?.let { line("  Queued at Stop (ms) " + it) }
+                fault.arrivals.takeLast(16).forEach { sample ->
+                    line(
+                        "  tail_ms=" +
+                            sample.tailMillis +
+                            " points=" +
+                            sample.points +
+                            " previous_margin_ms=" +
+                            sample.previousMarginMillis +
+                            (sample.editAcceptedAfterMillis
+                                ?.let {
+                                    " edit_accepted_ms=" +
+                                        it +
+                                        " edit_plays_ms=" +
+                                        sample.editPlaysAfterMillis
+                                }
+                                .orEmpty())
+                    )
+                }
+            }
             val personality = state.settings.persona.personality
             line("Personas " + state.settings.personas.size)
             line(

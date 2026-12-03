@@ -9,6 +9,7 @@ import com.magichandy.mobile.core.api.ChatEntry
 import com.magichandy.mobile.core.api.ChatId
 import com.magichandy.mobile.core.api.ChatSummary
 import com.magichandy.mobile.core.api.EntryId
+import com.magichandy.mobile.core.api.HistoryOutcome
 import com.magichandy.mobile.core.api.InterruptCause
 import com.magichandy.mobile.core.api.PersonaRef
 import com.magichandy.mobile.core.api.ProviderReplyFailure
@@ -59,6 +60,8 @@ internal class ChatTurns(
         val message: String,
         val memoryOn: Boolean,
         val persona: PersonaRef,
+        val entry: EntryId,
+        val lookupOnly: Boolean = false,
     ) : TurnState
 
     private class Committing(val turn: Turn, val replyId: EntryId) : TurnState
@@ -87,7 +90,16 @@ internal class ChatTurns(
         d.chats.loadPage(id)
         if (id !in d.chats.state.value.chats) return
         interrupt(InterruptCause.MotionStopped)
-        ui.update { it.copy(chat = it.chat.copy(chatId = id, reply = ReplyState.Idle)) }
+        ui.update {
+            it.copy(
+                chat =
+                    it.chat.copy(
+                        chatId = id,
+                        reply = ReplyState.Idle,
+                        nextHoldNote = it.chat.nextHoldNote.takeIf { _ -> it.chat.chatId == id },
+                    )
+            )
+        }
         showArchive()
     }
 
@@ -153,7 +165,12 @@ internal class ChatTurns(
         }
     }
 
-    suspend fun send(expected: Epoch, text: String?, retry: Boolean = false) {
+    suspend fun send(
+        expected: Epoch,
+        text: String?,
+        retry: Boolean = false,
+        failedLookup: EntryId? = null,
+    ) {
         if (
             !ui.value.firstRun.hasAcknowledgedAdultsOnly ||
                 active.value != null ||
@@ -171,12 +188,42 @@ internal class ChatTurns(
                     ui.update { it.copy(backendNotice = BackendNotice.FeatureUnavailable) }
                     return
                 }
-        val message = messageText(text, retry) ?: return
+        val lastReply = ui.value.chat.entries.lastOrNull() as? ChatEntry.Message
+        if (
+            failedLookup != null &&
+                (lastReply?.id != failedLookup ||
+                    lastReply.history?.outcome != HistoryOutcome.Failed ||
+                    lastReply.history.connection != model.info.id)
+        )
+            return
+        val earlier =
+            if (failedLookup != null)
+                ui.value.chat.entries.filterIsInstance<ChatEntry.Message>().lastOrNull {
+                    it.author == Author.You
+                } ?: return
+            else null
+        val message = earlier?.text ?: messageText(text, retry) ?: return
         val chat = ui.value.chat.chatId ?: newChat(message.take(48), persona)
         d.chats.loadPage(chat)
         if (engine.epoch != expected) return
-        if (!retry && !saveUserMessage(chat, message, expected)) return
-        val turn = Turn(chat, expected, message, settings.values.memoryOn, persona)
+        val entry =
+            if (earlier != null) earlier.id
+            else if (retry)
+                ui.value.chat.entries
+                    .filterIsInstance<ChatEntry.Message>()
+                    .lastOrNull { it.author == Author.You }
+                    ?.id
+            else saveUserMessage(chat, message, expected)
+        val turn =
+            Turn(
+                chat,
+                expected,
+                message,
+                settings.values.memoryOn,
+                persona,
+                entry ?: return,
+                failedLookup != null,
+            )
         val authority = engine.state.value
         active.value = turn
         ui.update { it.copy(chat = it.chat.copy(reply = ReplyState.Streaming("", persona.name))) }
@@ -203,16 +250,16 @@ internal class ChatTurns(
         return message?.takeIf { it.isNotBlank() && it.length <= maximumMessageLength }
     }
 
-    private suspend fun saveUserMessage(chat: ChatId, message: String, expected: Epoch): Boolean {
+    private suspend fun saveUserMessage(chat: ChatId, message: String, expected: Epoch): EntryId? {
         val entry = ChatEntry.Message(entryId(), d.clock.now(), Author.You, message, null)
         if (
             !d.chats.append(chat, entry, builtInPersona.id, emptyList()) {
                 engine.epoch == expected
             }
         )
-            return false
+            return null
         showArchive()
-        return true
+        return entry.id
     }
 
     private suspend fun stream(
@@ -223,6 +270,32 @@ internal class ChatTurns(
         authority: EngineState,
     ) {
         try {
+            if (turn.lookupOnly) {
+                val peer =
+                    provider as? StructuredProvider
+                        ?: return markInterrupted(turn, InterruptCause.ProviderError)
+                fun current() =
+                    valid(turn) && d.models.state.value.let { it.models[it.chat] } == model
+                if (!current()) return markInterrupted(turn, InterruptCause.MotionStopped)
+                val query =
+                    try {
+                        com.magichandy.mobile.core.chat.retryHistoryChoice(peer, turn.message)
+                    } catch (_: IOException) {
+                        null
+                    }
+                val reply =
+                    d.savedHistoryAnswer(
+                        turn.chat,
+                        turn.entry,
+                        turn.message,
+                        peer,
+                        model.info.id,
+                        query,
+                        ::current,
+                    ) ?: return markInterrupted(turn, InterruptCause.MotionStopped)
+                commitReply(turn, reply)
+                return
+            }
             val history = d.chats.turnHistory(turn.chat, window, turn.message)
             if (!valid(turn)) return
             val previewLock = Any()
@@ -283,6 +356,7 @@ internal class ChatTurns(
                         turn.memoryOn,
                         { valid(turn) },
                         ::openPreview,
+                        turn.entry,
                     )
                 when (reply) {
                     is ProposalCompletion.Completed ->
@@ -339,7 +413,11 @@ internal class ChatTurns(
             val saved =
                 try {
                     val memory =
-                        if (turn.memoryOn && d.settings.state.value.values.memoryOn)
+                        if (
+                            reply.history == null &&
+                                turn.memoryOn &&
+                                d.settings.state.value.values.memoryOn
+                        )
                             requestedMemory(turn.message)
                         else emptyList()
                     d.chats.append(

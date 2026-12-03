@@ -153,7 +153,12 @@ internal fun AppState.preferences(p: Preferences): AppState =
             autopilot.copy(
                 changeFrequency = p.frequency,
                 checkIns = p.checkIns,
-                finishTarget = p.finishAfter?.let { FinishTarget(it, null) },
+                allowAutomaticHolds = p.allowAutomaticHolds,
+                finishTarget =
+                    p.finishAfter?.let { target ->
+                        autopilot.finishTarget?.takeIf { it.total == target }
+                            ?: FinishTarget(target, null)
+                    },
             ),
         settings =
             settings.copy(

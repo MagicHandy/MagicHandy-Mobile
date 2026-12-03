@@ -67,6 +67,7 @@ fun AppButton(
     height: Dp = MagicHandyTheme.dimens.control,
     leading: (@Composable () -> Unit)? = null,
     hasChevron: Boolean = false,
+    horizontalPadding: Dp = MagicHandyTheme.dimens.roomy,
 ) {
     val colors = MagicHandyTheme.colors
     val shape = MagicHandyTheme.shapes.control
@@ -97,7 +98,7 @@ fun AppButton(
                 }
             )
             .clickable(enabled = isEnabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = MagicHandyTheme.dimens.roomy),
+            .padding(horizontal = horizontalPadding),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -127,13 +128,15 @@ fun AppButton(
 /**
  * Buttons sharing one row in proportion to [weights], one per button in order. When a label
  * wouldn't fit its share, as with large text or a long translation, they stack at full width
- * instead of breaking a word.
+ * instead of breaking a word. A space-constrained row can set [wrapLabels] to put a multiword label
+ * on two lines when there is room for each word.
  */
 @Composable
 fun ButtonRow(
     weights: List<Float>,
     modifier: Modifier = Modifier,
     gap: Dp = MagicHandyTheme.dimens.s,
+    wrapLabels: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     Layout(content, modifier) { buttons, constraints ->
@@ -144,7 +147,11 @@ fun ButtonRow(
         val shares = weights.map { (free * it / weights.sum()).toInt() }
         val fitsInRow =
             buttons.indices.all {
-                buttons[it].maxIntrinsicWidth(Constraints.Infinity) <= shares[it]
+                val button = buttons[it]
+                val needed =
+                    if (wrapLabels) button.minIntrinsicWidth(Constraints.Infinity)
+                    else button.maxIntrinsicWidth(Constraints.Infinity)
+                needed <= shares[it]
             }
         if (fitsInRow) {
             val placed = buttons.mapIndexed { i, button ->

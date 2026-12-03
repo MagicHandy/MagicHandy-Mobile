@@ -1,8 +1,14 @@
 // Ported from internal/motion/engine.go and internal/httpapi/stop_admission.go at 1b80d72e.
 package com.magichandy.mobile.core.motion
 
+import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.DeviceId
 import com.magichandy.mobile.core.api.DeviceStopOutcome
+import com.magichandy.mobile.core.api.HoldPhase
+import com.magichandy.mobile.core.api.MotionFault
+import com.magichandy.mobile.core.api.MotionFaultKind
+import com.magichandy.mobile.core.api.MotionHold
+import com.magichandy.mobile.core.api.RefillSample
 import com.magichandy.mobile.core.api.StopOutcome
 import com.magichandy.mobile.core.api.StopReceipt
 import com.magichandy.mobile.core.api.StopSource
@@ -56,7 +62,12 @@ internal data class EngineState(
     val pausedPosition: PlaybackPosition? = null,
     val resumePositionMissed: Boolean = false,
     val edgeRequested: Boolean = false,
+    val hold: MotionHold? = null,
+    val edgeRevision: Long = 0,
+    val adjustingHold: Boolean = false,
+    val edgeMarks: Map<DeviceId, HoldPhase> = emptyMap(),
     val beforeTempoHold: TempoLane? = null,
+    val beforeTempoElapsed: Duration = Duration.ZERO,
     val score: ScoreRequest? = null,
     val vibration: VibrationLane? = null,
     val tempo: TempoLane? = null,
@@ -74,6 +85,15 @@ internal data class EngineState(
     val evidence: StopReceipt? = null,
     val publishesEvidence: Boolean = false,
     val endedRun: EndedRun? = null,
+    val fault: MotionFault? = null,
+    val faultMembers: Set<DeviceId> = emptySet(),
+    val faultVisible: Boolean = false,
+    val acceptedTailMillis: Long? = null,
+    val refillMarginMillis: Long? = null,
+    val acceptedOrigin: Duration? = null,
+    val pendingEditAt: Duration? = null,
+    val arrivals: List<RefillSample> = emptyList(),
+    val acceptedMotion: Map<DeviceId, AcceptedMotion> = emptyMap(),
 ) {
     fun plays(stream: PlaybackStream): Boolean =
         epoch == stream.epoch &&
@@ -113,6 +133,7 @@ internal fun EngineState.stopped(
     elapsed: Duration,
     at: Instant,
     lostDevice: String? = null,
+    faultKind: MotionFaultKind? = null,
 ): EngineState {
     val pending = pending.toMutableMap()
     for ((id, target) in targets) {
@@ -125,6 +146,27 @@ internal fun EngineState.stopped(
             pending[id] = StopAttempt(next, target, elapsed, !isolated)
     }
     val evidence = nextReceipt(source, targets, isolated, at)
+    val newFault =
+        faultKind
+            ?.takeIf { members.isNotEmpty() }
+            ?.let {
+                MotionFault(
+                        at,
+                        it,
+                        members.mapNotNull { id -> owners[id]?.device?.connection }.distinct(),
+                        evidence.episodeId,
+                        0,
+                        0,
+                        0,
+                        refillMarginMillis,
+                        acceptedTailMillis,
+                        acceptedOrigin?.let { origin ->
+                            acceptedTailMillis?.minus((elapsed - origin).inWholeMilliseconds)
+                        },
+                        arrivals,
+                    )
+                    .withEvidence(evidence, members)
+            }
     val previousRecord = record ?: journal
     val roster =
         (previousRecord?.devices.orEmpty() +
@@ -150,6 +192,21 @@ internal fun EngineState.stopped(
         }
     return copy(
         epoch = next,
+        fault =
+            newFault
+                ?: fault?.let {
+                    if (it.pending > 0 && it.episode != evidence.episodeId)
+                        it.copy(unconfirmed = it.unconfirmed + it.pending, pending = 0)
+                    else it
+                },
+        faultMembers = if (newFault == null) faultMembers else members,
+        faultVisible = newFault != null || source == null && faultVisible,
+        acceptedTailMillis = null,
+        refillMarginMillis = null,
+        acceptedOrigin = null,
+        pendingEditAt = null,
+        arrivals = emptyList(),
+        acceptedMotion = emptyMap(),
         endedRun =
             if (members.isNotEmpty() && journal != null) EndedRun(journal.runId, at, lostDevice)
             else endedRun,
@@ -157,6 +214,9 @@ internal fun EngineState.stopped(
         pausedPosition = null,
         resumePositionMissed = false,
         edgeRequested = false,
+        hold = null,
+        edgeMarks = emptyMap(),
+        adjustingHold = false,
         beforeTempoHold = null,
         score = null,
         vibration = null,
@@ -182,15 +242,44 @@ internal fun EngineState.stopped(
     )
 }
 
+internal fun MotionFault.withEvidence(receipt: StopReceipt, members: Set<DeviceId>): MotionFault =
+    if (receipt.episodeId != episode) this
+    else
+        copy(
+            confirmed =
+                receipt.outcomes.count {
+                    it.device in members && it.outcome == StopOutcome.Confirmed
+                },
+            unconfirmed =
+                receipt.outcomes.count {
+                    it.device in members && it.outcome == StopOutcome.Unconfirmed
+                },
+            pending =
+                receipt.outcomes.count {
+                    it.device in members && it.outcome == StopOutcome.Pending
+                },
+        )
+
 internal fun EngineState.withEdge(expected: Epoch, enabled: Boolean): EngineState =
     if (
         expected == epoch &&
             members.isNotEmpty() &&
             pausedPosition == null &&
-            journal?.intended == RunIntent.Start
+            journal?.intended == RunIntent.Start &&
+            (!enabled || canEdge())
     )
         copy(edgeRequested = enabled)
     else this
+
+internal fun EngineState.canEdge(): Boolean = members.any { id ->
+    when (owners[id]?.device?.family) {
+        DeviceFamily.Handy,
+        DeviceFamily.LinearActuator,
+        DeviceFamily.AutoblowUltra,
+        DeviceFamily.VacuGlide -> true
+        else -> false
+    }
+}
 
 internal fun EngineState.pausing(
     expected: Epoch,
@@ -232,6 +321,10 @@ internal fun EngineState.resuming(
         return null
     val held = pausedAt?.let { now - it } ?: Duration.ZERO
     return copy(
+        edgeMarks = emptyMap(),
+        hold =
+            if (edgeRequested) hold?.copy(phase = HoldPhase.Queued, departingPace = hold.holdPace)
+            else hold,
         pausedPosition = null,
         resumePositionMissed = false,
         pausedAt = null,

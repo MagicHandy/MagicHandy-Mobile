@@ -32,6 +32,31 @@ import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.TestFactory
 
 internal class HandyCloudTest {
+    @Test
+    fun `a generic success cannot override conflicting state or an acknowledged different tail`() {
+        val add = HandyCommand.Add(listOf(MotionFrame(1, Percent(10))), 4, false, true)
+        for (raw in
+            listOf(
+                """{"ok":true,"play_state":1,"result":{"play_state":4}}""",
+                """{"ok":true,"result":{"play_state":"unknown"}}""",
+                """{"ok":true,"result":{"available":false}}""",
+                """{"ok":true,"play_state":1,"tail_point_stream_index":2}""",
+            )) {
+            kotlin.test.assertFalse(Json.parseToJsonElement(raw).jsonObject.acknowledges(add))
+        }
+        val requested = HandyCommand.Stroke(10.0, 90.0)
+        kotlin.test.assertFalse(
+            Json.parseToJsonElement("""{"ok":true,"result":{"min":0,"max":1}}""")
+                .jsonObject
+                .acknowledges(requested)
+        )
+        kotlin.test.assertFalse(
+            Json.parseToJsonElement("""{"ok":true,"result":{"min":0.1}}""")
+                .jsonObject
+                .acknowledges(requested)
+        )
+    }
+
     @TestFactory
     fun `HSP method path and bodies match the desktop requests`(): List<DynamicTest> {
         val commands =

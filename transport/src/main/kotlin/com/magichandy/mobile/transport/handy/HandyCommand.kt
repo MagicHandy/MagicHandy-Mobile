@@ -49,6 +49,7 @@ internal sealed class HandyCommand(val method: Int) {
         val tail: Long,
         val flush: Boolean,
         val refilling: Boolean = false,
+        val recoveryStream: Long? = null,
     ) : HandyCommand(861) {
         init {
             require(frames.isNotEmpty() && tail in (frames.size - 1).toLong()..0xffff_ffffL)

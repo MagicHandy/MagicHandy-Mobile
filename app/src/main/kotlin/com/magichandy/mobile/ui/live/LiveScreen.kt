@@ -16,6 +16,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,18 +26,24 @@ import androidx.compose.ui.text.style.TextAlign
 import com.magichandy.mobile.R
 import com.magichandy.mobile.core.api.AppState
 import com.magichandy.mobile.core.api.Banner
+import com.magichandy.mobile.core.api.CommandedPosition
 import com.magichandy.mobile.core.api.CoyoteChannel
+import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.DeviceId
 import com.magichandy.mobile.core.api.DeviceOutput
 import com.magichandy.mobile.core.api.DeviceSettings
 import com.magichandy.mobile.core.api.DeviceStatus
 import com.magichandy.mobile.core.api.DeviceSummary
+import com.magichandy.mobile.core.api.HoldPhase
 import com.magichandy.mobile.core.api.LimitKind
 import com.magichandy.mobile.core.api.MotionSource
 import com.magichandy.mobile.core.api.RunMembership
 import com.magichandy.mobile.core.api.RunPhase
+import com.magichandy.mobile.core.api.RunState
 import com.magichandy.mobile.core.api.StepDirection
+import com.magichandy.mobile.core.api.StopOutcome
 import com.magichandy.mobile.core.api.UserIntent
+import com.magichandy.mobile.core.api.hasHoldPlanner
 import com.magichandy.mobile.ui.chat.CheckInBanner
 import com.magichandy.mobile.ui.components.AppButton
 import com.magichandy.mobile.ui.components.ButtonKind
@@ -60,6 +68,8 @@ fun LiveScreen(
     onBack: () -> Unit,
     onOpenAutopilotSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenFault: () -> Unit = {},
+    position: ((DeviceId) -> CommandedPosition?)? = null,
 ) {
     val dimens = MagicHandyTheme.dimens
     Column(
@@ -78,16 +88,60 @@ fun LiveScreen(
         state.banners.filterIsInstance<Banner.CheckInDue>().forEach {
             CheckInBanner(it, onIntent)
         }
+        state.motionFault?.let { FaultNotice(it, onOpenFault) }
         Figure(state, onIntent)
         val inRun = state.devices.devices.filter { it.membership is RunMembership.InRun }
-        if (inRun.isNotEmpty()) DeviceOutputs(inRun)
+        if (inRun.isNotEmpty()) DeviceOutputs(inRun, position)
         if (state.run.phase != RunPhase.Idle) {
             for (coyote in inRun.filter { it.settings is DeviceSettings.Coyote }) {
                 CoyoteStrength(coyote, state.run.phase, onStepCoyote)
             }
         }
-        Limits(state, onIntent)
-        PlayActions(state.run.phase, onIntent)
+        var limitsOpen by rememberSaveable { mutableStateOf(false) }
+        val compactLimits =
+            state.run.hold != null ||
+                position != null && inRun.any { it.family == DeviceFamily.Handy }
+        if (compactLimits)
+            AppButton(
+                stringResource(
+                    R.string.limit_summary,
+                    state.run.limits.topSpeed.value,
+                    state.run.limits.strokeLow.value,
+                    state.run.limits.strokeHigh.value,
+                ),
+                { limitsOpen = !limitsOpen },
+                Modifier.fillMaxWidth(),
+                hasChevron = true,
+            )
+        if (!compactLimits || limitsOpen) Limits(state, onIntent)
+        PlayActions(state.run, onIntent)
+        val hold = state.run.hold
+        if (
+            hold?.phase == HoldPhase.Holding &&
+                state.run.phase != RunPhase.Paused &&
+                state.models.hasHoldPlanner
+        ) {
+            if (state.run.adjustingHold)
+                Text(stringResource(R.string.hold_adjusting), style = MagicHandyTheme.type.small)
+            Row(horizontalArrangement = Arrangement.spacedBy(dimens.s)) {
+                AppButton(
+                    stringResource(R.string.hold_gentler),
+                    { onIntent(UserIntent.AdjustHold(true)) },
+                    Modifier.weight(1f),
+                    isEnabled =
+                        !state.run.adjustingHold &&
+                            hold.allowsAdjustment(true, state.run.limits.topSpeed),
+                )
+                AppButton(
+                    stringResource(R.string.hold_faster),
+                    { onIntent(UserIntent.AdjustHold(false)) },
+                    Modifier.weight(1f),
+                    isEnabled =
+                        !state.run.adjustingHold &&
+                            hold.allowsAdjustment(false, state.run.limits.topSpeed),
+                )
+            }
+        }
         AutopilotCard(state.autopilot, state.run.recentChanges, onIntent, onOpenAutopilotSettings)
     }
 }
@@ -102,6 +156,11 @@ private fun Figure(state: AppState, onIntent: (UserIntent) -> Unit) {
                 stringResource(R.string.live_start_motion),
                 { onIntent(UserIntent.StartMotion) },
                 kind = ButtonKind.Start,
+                isEnabled =
+                    state.motionFault?.let { it.unconfirmed == 0 && it.pending == 0 } != false &&
+                        state.stopReceipt?.outcomes.orEmpty().all {
+                            it.outcome == StopOutcome.Confirmed
+                        },
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -146,7 +205,12 @@ private fun Figure(state: AppState, onIntent: (UserIntent) -> Unit) {
                 }
             StatusLabel(
                 tone = if (run.phase == RunPhase.Playing) DotTone.Ok else DotTone.Idle,
-                text = line,
+                text =
+                    if (run.phase == RunPhase.Paused && !run.canResumeMotion)
+                        stringResource(R.string.awaiting_pause)
+                    else if (run.phase == RunPhase.Paused && run.pausedBy == MotionSource.Autopilot)
+                        stringResource(R.string.pause_automatic)
+                    else run.hold?.let { holdLabel(it, run.phase) } ?: line,
                 color = MagicHandyTheme.colors.text,
             )
         }
@@ -154,7 +218,10 @@ private fun Figure(state: AppState, onIntent: (UserIntent) -> Unit) {
 }
 
 @Composable
-private fun DeviceOutputs(devices: List<DeviceSummary>) {
+private fun DeviceOutputs(
+    devices: List<DeviceSummary>,
+    position: ((DeviceId) -> CommandedPosition?)?,
+) {
     Card(
         contentPadding =
             PaddingValues(
@@ -181,6 +248,11 @@ private fun DeviceOutputs(devices: List<DeviceSummary>) {
                         .heightIn(min = MagicHandyTheme.dimens.readoutRow)
                         .padding(vertical = MagicHandyTheme.dimens.xxs),
             )
+            if (
+                position != null &&
+                    device.family in setOf(DeviceFamily.Handy, DeviceFamily.LinearActuator)
+            )
+                PositionReadout(device.id, position)
         }
     }
 }
@@ -253,24 +325,39 @@ private fun Limits(state: AppState, onIntent: (UserIntent) -> Unit) {
 }
 
 @Composable
-private fun PlayActions(phase: RunPhase, onIntent: (UserIntent) -> Unit) {
+private fun PlayActions(run: RunState, onIntent: (UserIntent) -> Unit) {
+    val phase = run.phase
     if (phase == RunPhase.Idle) return
     Row(horizontalArrangement = Arrangement.spacedBy(MagicHandyTheme.dimens.s)) {
         val isPaused = phase == RunPhase.Paused
         AppButton(
-            stringResource(
-                if (isPaused) R.string.live_resume_motion else R.string.live_pause_motion
-            ),
+            if (isPaused && run.hold?.isRequested == true)
+                stringResource(
+                    R.string.resume_hold,
+                    Words.percent(requireNotNull(run.hold).holdPace),
+                )
+            else
+                stringResource(
+                    if (isPaused) R.string.live_resume_motion else R.string.live_pause_motion
+                ),
             { onIntent(if (isPaused) UserIntent.ResumeMotion else UserIntent.PauseMotion) },
             kind = if (isPaused) ButtonKind.Start else ButtonKind.Outline,
+            isEnabled = !isPaused || run.canResumeMotion,
             modifier = Modifier.weight(1f),
         )
-        val isEdging = phase == RunPhase.Edging
+        val isEdging = run.hold?.isRequested == true || phase == RunPhase.Edging && run.hold == null
+        if (!run.canEdge || isPaused && run.hold != null) return@Row
         AppButton(
-            stringResource(if (isEdging) R.string.live_edge_end else R.string.live_edge),
+            if (isEdging && run.hold != null)
+                stringResource(
+                    R.string.return_pace,
+                    Words.percent(requireNotNull(run.hold).returnPace),
+                )
+            else stringResource(if (isEdging) R.string.live_edge_end else R.string.live_edge),
             { onIntent(UserIntent.SetEdge(!isEdging)) },
             kind = if (isEdging) ButtonKind.Selected else ButtonKind.Outline,
-            isEnabled = phase == RunPhase.Playing || isEdging,
+            isEnabled =
+                run.hold?.phase != HoldPhase.Returning && (phase == RunPhase.Playing || isEdging),
             modifier = Modifier.weight(1f),
         )
     }

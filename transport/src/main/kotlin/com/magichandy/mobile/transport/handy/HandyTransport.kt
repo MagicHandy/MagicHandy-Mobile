@@ -4,6 +4,7 @@ package com.magichandy.mobile.transport.handy
 import com.magichandy.mobile.core.api.Percent
 import com.magichandy.mobile.core.api.UnconfirmedCause
 import com.magichandy.mobile.core.ports.BufferedPlaybackTiming
+import com.magichandy.mobile.core.ports.BufferedRecovery
 import com.magichandy.mobile.core.ports.DeviceRef
 import com.magichandy.mobile.core.ports.DeviceTransport
 import com.magichandy.mobile.core.ports.DiagnosticKind
@@ -24,6 +25,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 internal interface HandyWire {
+    val recoveryVerified: Boolean
+        get() = false
+
+    val acceptedStarvingTail: Long?
+        get() = null
+
+    suspend fun readPlayhead(stream: Long, allowed: () -> Boolean): Long? = null
+
     val bufferedTiming: BufferedPlaybackTiming?
         get() = null
 
@@ -81,6 +90,27 @@ internal class HandyTransport(
     private var tail = -1L
     private var lastTime = -1L
     private var prepared: Pair<Epoch, Long>? = null
+
+    private data class Starved(val epoch: Epoch, val generation: Long, val tailMillis: Long)
+
+    @Volatile private var starved: Starved? = null
+    override val bufferedRecovery =
+        if (!wire.recoveryVerified) null
+        else
+            object : BufferedRecovery {
+                override fun starved(epoch: Epoch, generation: Long, tailMillis: Long) =
+                    this@HandyTransport.starved == Starved(epoch, generation, tailMillis)
+
+                override suspend fun playhead(fence: OutputFence): Long? = motion.withLock {
+                    if (
+                        !fence.isCurrent() ||
+                            epoch != fence.epoch ||
+                            streamGeneration != fence.streamGeneration
+                    )
+                        null
+                    else wire.readPlayhead(stream, fence::isCurrent)
+                }
+            }
     override val linkedStart =
         object : LinkedStart {
             override suspend fun play(offsetMillis: Long, fence: OutputFence) =
@@ -246,6 +276,7 @@ internal class HandyTransport(
     }
 
     private suspend fun sendPoints(writer: BatchWriter, batch: MotionBatch): WriteResult {
+        starved = null
         for (offset in batch.frames.indices step wire.maxPoints) {
             val slice =
                 batch.frames.subList(offset, minOf(batch.frames.size, offset + wire.maxPoints))
@@ -254,12 +285,27 @@ internal class HandyTransport(
                 else slice
             val newTail = tail + frames.size
             writer
-                .send(HandyCommand.Add(frames, newTail, tail < 0, refilling = !batch.isFirst))
+                .send(
+                    HandyCommand.Add(
+                        frames,
+                        newTail,
+                        tail < 0,
+                        refilling = !batch.isFirst,
+                        recoveryStream =
+                            stream.takeIf {
+                                batch.mayRecoverStarvation &&
+                                    !batch.isFirst &&
+                                    offset + frames.size == batch.frames.size
+                            },
+                    )
+                )
                 ?.let {
                     return it
                 }
             tail = newTail
             lastTime = frames.last().timeMillis
+            if (batch.mayRecoverStarvation && wire.acceptedStarvingTail == newTail)
+                starved = Starved(requireNotNull(epoch), streamGeneration, lastTime)
         }
         return WriteResult.Accepted
     }

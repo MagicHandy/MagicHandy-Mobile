@@ -7,9 +7,9 @@ import com.magichandy.mobile.core.api.Limits
 import com.magichandy.mobile.core.api.MotionSource
 import com.magichandy.mobile.core.api.Percent
 import com.magichandy.mobile.core.ports.DeviceRef
+import com.magichandy.mobile.core.score.LayeredScore
 import com.magichandy.mobile.core.score.SemanticScore
 import com.magichandy.mobile.core.score.atSpeed
-import com.magichandy.mobile.core.score.holding
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -34,6 +34,16 @@ internal class ScoreTimeline(
     private var sections: List<PathSection> =
         position.frozen?.sections ?: listOf(PathSection(0, manual, 0))
     @Volatile private var selected: SemanticScore? = position.frozen?.score
+    var handoffMillis: Long = 0
+        private set
+
+    var settledMillis: Long = 0
+        private set
+
+    @Volatile private var holdReference: ContinuousPlan? = position.holdBaseline
+    private var fittedRevision: Long = -1
+    private var fittedPace: Int = -1
+    private var fitted: Pair<LayeredScore, ContinuousPlan>? = null
 
     override val maximumVelocity = model.travelRate(100)
     override val accelerationBound
@@ -60,11 +70,7 @@ internal class ScoreTimeline(
 
     override fun sparsePositionTolerance(start: Long, end: Long): Double {
         val active = section(start)
-        if (
-            sections.any { it.start > start && it.start < end } ||
-                active.start == start && start != 0L
-        )
-            return precisePositionTolerance
+        if (sections.any { it.start > start && it.start < end }) return precisePositionTolerance
         return active.path.sparsePositionTolerance(start + active.offset, end + active.offset)
     }
 
@@ -103,14 +109,18 @@ internal class ScoreTimeline(
     }
 
     fun positionAt(millis: Long): PlaybackPosition {
-        val score = selected ?: return manual.positionAt(millis)
+        val score = selected ?: return manual.positionAt(millis).copy(holdBaseline = holdReference)
         val path = sections
         val index = path.indexOfLast { it.start <= millis }.coerceAtLeast(0)
         val frozen =
             path.drop(index).map {
                 it.copy(start = maxOf(0, it.start - millis), offset = it.offset + millis)
             }
-        return PlaybackPosition(band = score.low..score.high, frozen = FrozenScore(frozen, score))
+        return PlaybackPosition(
+            band = score.low..score.high,
+            frozen = FrozenScore(frozen, score),
+            holdBaseline = holdReference,
+        )
     }
 
     fun manual(pace: Int, unsent: Long, played: Long, band: IntRange) =
@@ -124,19 +134,67 @@ internal class ScoreTimeline(
         played: Long,
     ): ManualTarget? {
         val request = state.score
+        val nativeOnly =
+            state.tempo != null &&
+                state.members.none {
+                    state.owners[it]?.device?.family in
+                        setOf(
+                            DeviceFamily.Handy,
+                            DeviceFamily.LinearActuator,
+                            DeviceFamily.AutoblowUltra,
+                        )
+                }
+        val hold = state.hold?.takeIf { state.edgeRequested && !test && !nativeOnly }
+        if (hold == null) holdReference = null
+        if (
+            hold != null &&
+                (fittedRevision != state.edgeRevision ||
+                    fittedPace != minOf(hold.holdPace.value, limits.topSpeed.value))
+        ) {
+            val outgoing =
+                holdReference
+                    ?: (section(unsent).path as? ContinuousPlan
+                        ?: request?.prepared
+                        ?: manual.planAt(unsent))
+            holdReference = outgoing
+            val original =
+                request?.score
+                    ?: LayeredScore(
+                        low = 0,
+                        high = 100,
+                        speed = hold.returnPace.value,
+                        floor = 100,
+                        ceiling = 100,
+                        layers = emptyList(),
+                    )
+            fittedRevision = state.edgeRevision
+            fittedPace = minOf(hold.holdPace.value, limits.topSpeed.value)
+            fitted =
+                if (fittedPace > 0)
+                    fitHold(original, outgoing, fittedPace, model, manual = request == null)
+                else null
+            if (fitted == null) throw HoldUnavailable()
+        }
         if (request == null || test) {
-            val target = ManualTarget.from(limits, test, state.edgeRequested)
+            val fit = fitted?.first?.takeIf { hold != null }
+            val target =
+                if (fit == null) ManualTarget.from(limits, test, state.edgeRequested && !nativeOnly)
+                else ManualTarget(Percent(fit.speed), fit.low..fit.high, true)
             if (target.pace.value == 0) return null
             manual(target.pace.value, unsent, played, target.band)
+            handoffMillis = manual.handoffMillis
+            settledMillis = manual.settledMillis
             return target
         }
         val speed = minOf(request.score.speed, limits.topSpeed.value)
         if (speed == 0) return null
         val desired =
-            if (state.edgeRequested) request.score.holding(speed) else request.score.atSpeed(speed)
+            if (hold != null) fitted?.first ?: throw HoldUnavailable()
+            else request.score.atSpeed(speed)
         if (desired != selected) {
             val plan =
-                if (desired == request.score) request.prepared
+                if (hold != null) requireNotNull(fitted).second
+                else if (desired == request.score) request.prepared
                 else compileScore(desired, model) ?: return null
             if (!install(desired, plan, unsent, played)) return null
         }
@@ -173,6 +231,8 @@ internal class ScoreTimeline(
                         else -> 0.0
                     }
                 val join = join(plan, state, direction, at, phase) ?: continue
+                handoffMillis = join.first().start
+                settledMillis = join.last().start
                 val previous = sections
                 val fromIndex = previous.indexOfLast { it.start <= played }.coerceAtLeast(0)
                 val upto = previous.indexOf(current)

@@ -2,6 +2,7 @@
 package com.magichandy.mobile.core.motion
 
 import com.magichandy.mobile.core.api.DeviceId
+import com.magichandy.mobile.core.api.MotionFaultKind
 import com.magichandy.mobile.core.api.MotionSource
 import com.magichandy.mobile.core.api.StopOutcome
 import com.magichandy.mobile.core.api.StopSource
@@ -12,6 +13,7 @@ import com.magichandy.mobile.core.ports.Epoch
 import com.magichandy.mobile.core.ports.MotionBatch
 import com.magichandy.mobile.core.ports.OutputFence
 import com.magichandy.mobile.core.ports.OutputSlice
+import com.magichandy.mobile.core.ports.PlaybackRejected
 import com.magichandy.mobile.core.ports.RunIntent
 import com.magichandy.mobile.core.ports.RunJournal
 import com.magichandy.mobile.core.ports.TimedDevice
@@ -40,6 +42,8 @@ internal class MotionEngine(
     private val hostRunning: () -> Boolean = { true },
 ) {
     private val current = MutableStateFlow(EngineState())
+    val holds = MotionHolds(current, clock)
+    val playbackEvidence = PlaybackEvidence(current, clock)
     private val stops = StopDelivery(scope, stopDispatcher, stopIo, clock, record, current)
     val state = current.asStateFlow()
     val epoch
@@ -95,6 +99,7 @@ internal class MotionEngine(
                     s,
                     s.copy(
                         members = ids,
+                        faultVisible = false,
                         journal = record,
                         confirmed = emptySet(),
                         reconciled = emptySet(),
@@ -148,10 +153,6 @@ internal class MotionEngine(
         }
     }
 
-    fun setEdge(expected: Epoch, enabled: Boolean) {
-        current.update { it.edgeTempo(expected, enabled, clock.elapsed()) }
-    }
-
     fun selectScore(expected: Epoch, record: RunJournal, score: ScoreRequest): Boolean {
         while (true) {
             val s = current.value
@@ -163,7 +164,20 @@ internal class MotionEngine(
                     s.journal.intended != RunIntent.Start
             )
                 return false
-            if (current.compareAndSet(s, s.copy(score = score, edgeRequested = false))) return true
+            if (
+                current.compareAndSet(
+                    s,
+                    s.copy(
+                        score = score,
+                        edgeRequested = false,
+                        hold = null,
+                        edgeMarks = emptyMap(),
+                        edgeRevision = s.edgeRevision + 1,
+                        pendingEditAt = clock.elapsed(),
+                    ),
+                )
+            )
+                return true
         }
     }
 
@@ -320,6 +334,18 @@ internal class MotionEngine(
                     operation(fence)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
+                } catch (rejected: PlaybackRejected) {
+                    // The firmware explicitly reported its state. A fresh run still requires
+                    // every participant to confirm the recovery Stop and opens a new HSP stream.
+                    if (fence.isCurrent())
+                        stop(
+                            null,
+                            stream = stream,
+                            faultKind = rejected.kind,
+                            forceRetry = setOf(owner.device.id),
+                        )
+                    else recover(owner)
+                    return WriteResult.Uncertain
                 } catch (_: Exception) {
                     record(DiagnosticKind.TransportWriteFailed)
                     WriteResult.Uncertain
@@ -328,7 +354,8 @@ internal class MotionEngine(
                 if (!haltLatePausedWrite(stream, owner)) recover(owner)
                 return result
             }
-            if (result == WriteResult.Uncertain) recover(owner)
+            if (result == WriteResult.Uncertain)
+                recover(owner, stream, MotionFaultKind.DeliveryUncertain)
             else if (result == WriteResult.Stale && !hostRunning())
                 stop(StopSource.ServiceLost, stream = stream)
             return result
@@ -363,12 +390,18 @@ internal class MotionEngine(
         }
     }
 
-    private fun recover(owner: DeviceTransport) {
+    private fun recover(
+        owner: DeviceTransport,
+        failedStream: PlaybackStream? = null,
+        reason: MotionFaultKind? = null,
+    ) {
         stop(
             null,
             targets = { it.owners.values.map(::StopTarget) + StopTarget(owner) },
             forceRetry = setOf(owner.device.id),
             retire = owner,
+            faultKind = reason,
+            faultStream = failedStream,
         )
     }
 
@@ -382,6 +415,8 @@ internal class MotionEngine(
         disconnecting: DeviceTransport? = null,
         stream: PlaybackStream? = null,
         lostDevice: String? = null,
+        faultKind: MotionFaultKind? = null,
+        faultStream: PlaybackStream? = stream,
         onFenced: ((Epoch) -> Unit)? = null,
     ) {
         while (true) {
@@ -408,6 +443,8 @@ internal class MotionEngine(
                     clock.elapsed(),
                     clock.now(),
                     lostDevice,
+                    if (faultStream != null && !old.plays(faultStream)) null
+                    else faultKind ?: lostDevice?.let { MotionFaultKind.DeviceUnavailable },
                 )
             if (!current.compareAndSet(old, stopped)) continue
             stopped.pending.values

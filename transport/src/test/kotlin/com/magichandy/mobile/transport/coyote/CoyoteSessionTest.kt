@@ -24,8 +24,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -41,6 +43,33 @@ import kotlinx.coroutines.test.runTest
 
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class CoyoteSessionTest {
+    @Test
+    fun `closing the owner during a failed open cancels queued Coyote connection retries`() =
+        runTest {
+            val owner = CoroutineScope(coroutineContext + SupervisorJob())
+            var opens = 0
+            kotlin.test.assertFailsWith<CancellationException> {
+                CoyoteSession.connect(
+                    DeviceRef(
+                        DeviceId("coyote"),
+                        "Fixture",
+                        DeviceFamily.Coyote,
+                        ConnectionKind.Bluetooth,
+                    ),
+                    ScanResultId("inert"),
+                    BluetoothConnector { _, _, _ ->
+                        opens++
+                        owner.cancel()
+                        throw IOException("fixture closed")
+                    },
+                    owner,
+                    { DeviceSettings.Coyote(10, 10) },
+                    {},
+                )
+            }
+            assertEquals(1, opens)
+        }
+
     @Test
     fun `setup needs the matching B1 zero and never retries a submitted zero or reports failed setup as a live loss`() =
         runTest {

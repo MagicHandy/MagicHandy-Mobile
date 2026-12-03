@@ -2,6 +2,7 @@
 package com.magichandy.mobile.core.motion
 
 import com.magichandy.mobile.core.api.Limits
+import com.magichandy.mobile.core.api.MotionSource
 import com.magichandy.mobile.core.api.Percent
 import kotlin.math.roundToInt
 
@@ -10,6 +11,8 @@ internal data class PlaybackPosition(
     val phase: Double = 0.0,
     val band: IntRange = 0..100,
     val frozen: FrozenScore? = null,
+    val holdBaseline: ContinuousPlan? = null,
+    val pausedBy: MotionSource = MotionSource.You,
 )
 
 /** The full-stroke manual score or its midpoint hold, all relative to the saved stroke window. */

@@ -12,6 +12,7 @@ internal class WireTiming(
     private val mandatory: Set<Long>,
     private val path: ContinuousPath,
     private val positionTolerance: Double,
+    private val requiredThrough: Long,
 ) {
     private val acceleration =
         path.accelerationBoundBetween(probes.first().timeMillis, probes.last().timeMillis)
@@ -141,6 +142,18 @@ internal class WireTiming(
 
     private fun makeRoom(points: MutableList<CurvePoint>, start: Int, last: Int): Int {
         var end = last
+        // The last lookahead probe is artificial. Rounding it just beyond a real reversal can
+        // demand an impossible one-percent step. That future leg will be fitted next time.
+        if (
+            end == points.lastIndex &&
+                points[end].timeMillis !in mandatory &&
+                points[start].timeMillis >= requiredThrough &&
+                minimum(points[start], points[end]) >
+                    points[end].timeMillis - points[start].timeMillis
+        ) {
+            points.subList(start + 1, end + 1).clear()
+            return start
+        }
         while (
             (start + 1..end).sumOf { minimum(points[it - 1], points[it]) } >
                 points[end].timeMillis - points[start].timeMillis

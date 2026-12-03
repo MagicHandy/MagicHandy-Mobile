@@ -14,6 +14,10 @@ import androidx.room.RoomDatabase
 import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.magichandy.mobile.core.api.Author
+import com.magichandy.mobile.core.api.ChatEntry
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
 
 @Entity(tableName = "documents")
 internal data class Document(@PrimaryKey val name: String, val payload: String)
@@ -30,7 +34,16 @@ internal data class Entry(
     val entryId: String,
     val chatId: String,
     val payload: String,
+    val userText: String? = null,
 )
+
+/** Older or damaged rows remain on disk. An unreadable row cannot serve as historical evidence. */
+internal fun Json.readChatEntry(payload: String): ChatEntry? =
+    try {
+        decodeFromString<ChatEntry>(payload)
+    } catch (_: SerializationException) {
+        null
+    }
 
 @Entity(tableName = "memories", primaryKeys = ["persona", "text"])
 internal data class Memory(val persona: String, val text: String)
@@ -57,6 +70,28 @@ internal interface RecordsDao {
     @Query("SELECT * FROM chats WHERE id = :id") fun header(id: String): Header?
 
     @Query("SELECT * FROM messages WHERE entryId = :id") fun entry(id: String): Entry?
+
+    @Query(
+        "SELECT payload FROM messages WHERE chatId=:chat AND sequence < (SELECT sequence FROM messages WHERE entryId=:before AND chatId=:chat) AND userText IS NOT NULL ORDER BY sequence LIMIT 16"
+    )
+    fun historyOpening(chat: String, before: String): List<String>
+
+    @Query(
+        "SELECT payload FROM messages WHERE chatId=:chat AND (:after IS NULL OR sequence > (SELECT sequence FROM messages WHERE entryId=:after AND chatId=:chat)) AND sequence <= (SELECT sequence FROM messages WHERE entryId=:through AND chatId=:chat) AND length(CAST(userText AS BLOB))<=384 ORDER BY sequence DESC LIMIT 7"
+    )
+    fun holdRemarks(chat: String, after: String?, through: String): List<String>
+
+    @Query(
+        "SELECT payload FROM messages WHERE chatId=:chat AND sequence < (SELECT sequence FROM messages WHERE entryId=:before AND chatId=:chat) AND length(CAST(userText AS BLOB)) <= 4096 AND (instr(lower(userText),lower(:a))>0 OR instr(lower(userText),lower(:b))>0 OR instr(lower(userText),lower(:c))>0 OR instr(lower(userText),lower(:d))>0) ORDER BY sequence DESC LIMIT 16"
+    )
+    fun historyMatching(
+        chat: String,
+        before: String,
+        a: String?,
+        b: String?,
+        c: String?,
+        d: String?,
+    ): List<String>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE) fun append(row: Entry): Long
 
@@ -89,6 +124,9 @@ internal interface RecordsDao {
 
     @Query("DELETE FROM chats") fun clearHeaders()
 
+    @Query("DELETE FROM documents WHERE name LIKE 'hold/%' OR name LIKE 'incomplete-opening/%'")
+    fun clearHoldFeedback()
+
     @Query("DELETE FROM memories") fun clearMemories()
 
     @Query("SELECT * FROM personas") fun personas(): List<PersonaRow>
@@ -103,7 +141,7 @@ internal interface RecordsDao {
 
 @Database(
     entities = [Document::class, Header::class, Entry::class, Memory::class, PersonaRow::class],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 internal abstract class PlatformDatabase : RoomDatabase() {
@@ -128,13 +166,58 @@ internal abstract class PlatformDatabase : RoomDatabase() {
                 }
             }
 
+        val fromThree =
+            object : Migration(3, 4) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE messages ADD COLUMN userText TEXT")
+                    val json = Json { ignoreUnknownKeys = true }
+                    db.compileStatement("UPDATE messages SET userText=? WHERE sequence=?").use {
+                        write ->
+                        var last = 0L
+                        while (true) {
+                            val batch =
+                                db.query(
+                                        "SELECT sequence,chatId,payload FROM messages WHERE sequence>? ORDER BY sequence LIMIT 32",
+                                        arrayOf<Any>(last),
+                                    )
+                                    .use { cursor ->
+                                        buildList {
+                                            while (cursor.moveToNext()) add(
+                                                Triple(
+                                                    cursor.getLong(0),
+                                                    cursor.getString(1),
+                                                    cursor.getString(2),
+                                                )
+                                            )
+                                        }
+                                    }
+                            if (batch.isEmpty()) break
+                            for ((seq, chat, payload) in batch) {
+                                val row = json.readChatEntry(payload)
+                                if (row == null)
+                                    db.execSQL(
+                                        "INSERT OR REPLACE INTO documents(name,payload) VALUES(?,?)",
+                                        arrayOf<Any>("incomplete-opening/" + chat, "true"),
+                                    )
+                                if (row is ChatEntry.Message && row.author == Author.You) {
+                                    write.bindString(1, row.text)
+                                    write.bindLong(2, seq)
+                                    write.executeUpdateDelete()
+                                }
+                            }
+                            last = batch.last().first
+                        }
+                    }
+                }
+            }
+
         fun open(context: Context, name: String = "magichandy.db"): PlatformDatabase =
             Room.databaseBuilder(
                     context,
                     PlatformDatabase::class.java,
                     java.io.File(context.noBackupFilesDir, name).absolutePath,
                 )
-                .addMigrations(fromOne, fromTwo)
+                .addMigrations(fromOne, fromTwo, fromThree)
                 .build()
     }
 }

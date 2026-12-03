@@ -14,6 +14,8 @@ import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.DeviceId
 import com.magichandy.mobile.core.api.EntryId
 import com.magichandy.mobile.core.api.ModelConnection
+import com.magichandy.mobile.core.api.MotionFault
+import com.magichandy.mobile.core.api.MotionFaultKind
 import com.magichandy.mobile.core.api.Palette
 import com.magichandy.mobile.core.api.PersonaId
 import com.magichandy.mobile.core.api.ProviderKind
@@ -314,7 +316,10 @@ internal class StorageTest {
                 }
                 val file = File(context.noBackupFilesDir, "magichandy.db")
                 android.database.sqlite.SQLiteDatabase.openDatabase(file.path, null, 0).use { db ->
-                    db.execSQL("DROP INDEX index_messages_chatId_sequence")
+                    db.restoreLegacyMessages(pagingIndex = false)
+                    db.execSQL(
+                        "INSERT INTO messages(entryId,chatId,payload) VALUES('unknown-row','old','{}')"
+                    )
                     db.execSQL("DELETE FROM room_master_table")
                     db.version = 1
                 }
@@ -324,6 +329,22 @@ internal class StorageTest {
                     assertEquals(
                         listOf(entry),
                         stores.chats.state.value.chats.getValue(chat).messages,
+                    )
+                    val anchor = entry.copy(id = EntryId("later"), text = "What did I say?")
+                    stores.chats.append(chat, anchor, PersonaId(""), emptyList()) { true }
+                    assertEquals(
+                        listOf(entry),
+                        stores.chats.historyBefore(chat, anchor.id, listOf("Earlier")),
+                    )
+                    assertTrue(stores.chats.historyBefore(chat, anchor.id, emptyList()).isEmpty())
+                    assertTrue(stores.chats.opening(chat, 16).isEmpty())
+                    assertTrue(
+                        stores.chats.historyBefore(chat, anchor.id, listOf("What did")).isEmpty()
+                    )
+                    assertTrue(
+                        stores.chats
+                            .historyBefore(ChatId("other"), anchor.id, emptyList())
+                            .isEmpty()
                     )
                     db.openHelper.readableDatabase.query("PRAGMA index_list(messages)").use { cursor
                         ->
@@ -340,6 +361,19 @@ internal class StorageTest {
                 scope.cancel()
             }
         }
+    }
+
+    @org.junit.Test
+    fun theLastFaultSurvivesAReopenAndLaterOrdinaryDiagnostics() = runBlocking {
+        val directory = File(context.noBackupFilesDir, "fault-archive-fixture")
+        val store = RotatingDiagnostics(directory, 128)
+        val fault =
+            MotionFault(at, MotionFaultKind.Starved, listOf(ConnectionKind.HandyCloud), 73, 1, 0, 0)
+        store.saveFault(fault)
+        repeat(32) { store.record(at, DiagnosticKind.StopRequested) }
+        assertEquals(fault, RotatingDiagnostics(directory).lastFault())
+        store.saveFault(fault.copy(confirmed = 0, pending = 1))
+        assertEquals(1, RotatingDiagnostics(directory).lastFault()?.unconfirmed)
     }
 
     @org.junit.Test

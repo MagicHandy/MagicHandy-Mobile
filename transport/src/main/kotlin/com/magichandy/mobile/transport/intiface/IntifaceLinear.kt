@@ -3,6 +3,7 @@ package com.magichandy.mobile.transport.intiface
 
 import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.Limits
+import com.magichandy.mobile.core.api.PositionCommand
 import com.magichandy.mobile.core.api.UnconfirmedCause
 import com.magichandy.mobile.core.ports.BridgeSelectionRequired
 import com.magichandy.mobile.core.ports.Clock
@@ -11,6 +12,7 @@ import com.magichandy.mobile.core.ports.DeviceTransport
 import com.magichandy.mobile.core.ports.DiagnosticKind
 import com.magichandy.mobile.core.ports.DiagnosticReporter
 import com.magichandy.mobile.core.ports.LinearPoint
+import com.magichandy.mobile.core.ports.LinearReceipt
 import com.magichandy.mobile.core.ports.LinearSampling
 import com.magichandy.mobile.core.ports.LinkedStart
 import com.magichandy.mobile.core.ports.MotionBatch
@@ -29,6 +31,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.addJsonObject
@@ -56,10 +60,22 @@ private constructor(
     override val stopTimeout: Duration = 2.seconds
     private val wire = lease.socket.wire
     private var run: Run? = null
+    private val receipts = MutableStateFlow<LinearReceipt?>(null)
+    override val linearReceipt: StateFlow<LinearReceipt?>
+        get() = receipts
 
     private class Starved : IOException("Linear playback starved")
 
-    private data class Segment(val start: Long, val end: Long, val value: Double)
+    private data class Segment(
+        val start: Long,
+        val end: Long,
+        val value: Double,
+        val revision: Long,
+        val handoff: Long,
+        val settled: Long,
+    )
+
+    private class ReceiptTicket(val evidence: LinearReceipt, var acknowledged: Boolean = false)
 
     private class Run(
         val generation: Long,
@@ -68,6 +84,8 @@ private constructor(
         val scope: CoroutineScope,
     ) {
         val queue = ArrayDeque<Segment>()
+        val awaiting = ArrayDeque<ReceiptTicket>()
+        var lastPoint = PositionCommand(0, 0.0)
         var anchor: LinearPoint? = null
         var tail: LinearPoint? = null
         var pending = 0
@@ -137,7 +155,7 @@ private constructor(
                     if (batch.isFirst) discardUnsent(r)
                     return if (fence.isCurrent()) WriteResult.Uncertain else WriteResult.Stale
                 }
-                append(r, batch.linearPoints, r.reversed)
+                append(r, batch.linearPoints, r.reversed, batch)
             }
             if (batch.isFirst) anchor(r, batch.linearPoints.first(), batch.deferPlay)
             WriteResult.Accepted
@@ -163,7 +181,7 @@ private constructor(
         }
     }
 
-    private fun append(r: Run, points: List<LinearPoint>, reverse: Boolean) {
+    private fun append(r: Run, points: List<LinearPoint>, reverse: Boolean, batch: MotionBatch) {
         if (
             points.isEmpty() && r.tail == null ||
                 r.queue.size + points.size - (if (r.tail == null) 1 else 0) > 64
@@ -177,7 +195,16 @@ private constructor(
                     next.timeMillis - prev.timeMillis !in linearSampling.intervalMillis..0xffffffffL
                 )
                     throw IOException("Invalid linear point interval")
-                r.queue.addLast(Segment(prev.timeMillis, next.timeMillis, next.position))
+                r.queue.addLast(
+                    Segment(
+                        prev.timeMillis,
+                        next.timeMillis,
+                        next.position,
+                        batch.holdRevision,
+                        batch.handoffMillis,
+                        batch.settledMillis,
+                    )
+                )
             }
             r.tail = next
         }
@@ -189,7 +216,8 @@ private constructor(
             synchronized(wire) {
                 // First-point direction was captured by append along with the later endpoints.
                 val p = requireNotNull(r.anchor)
-                val accepted = move(r, p.position, duration)
+                r.lastPoint = position(p.timeMillis, p.position)
+                val accepted = move(r, r.lastPoint.percent, duration)
                 clock.elapsed() to accepted
             }
         ticket.await(650)
@@ -207,18 +235,27 @@ private constructor(
         r.scope.launch { pace(r) }
     }
 
-    private fun move(r: Run, value: Double, millis: Long): ButtplugSocket.Ticket {
+    private fun position(timeMillis: Long, value: Double): PositionCommand {
         val window = limits()
         val physical =
-            (window.strokeLow.value +
-                value * (window.strokeHigh.value - window.strokeLow.value) / 100.0) / 100.0
+            window.strokeLow.value +
+                value * (window.strokeHigh.value - window.strokeLow.value) / 100.0
+        return PositionCommand(
+            timeMillis,
+            physical,
+            window.strokeLow.value,
+            window.strokeHigh.value,
+        )
+    }
+
+    private fun move(r: Run, physical: Double, millis: Long): ButtplugSocket.Ticket {
         val data = buildJsonObject {
             put("DeviceIndex", feature.index)
             putJsonArray("Vectors") {
                 addJsonObject {
                     put("Index", feature.choice.actuatorIndex)
                     put("Duration", millis)
-                    put("Position", physical)
+                    put("Position", physical / 100)
                 }
             }
         }
@@ -274,11 +311,38 @@ private constructor(
         if (late > 100.milliseconds || late > duration.milliseconds / 4 || remaining < feature.gap)
             throw Starved()
         if (r.pending >= 8) throw IOException("Linear acknowledgement window full")
-        val ticket = move(r, s.value, remaining)
+        val end = position(s.end, s.value)
+        val ticket = move(r, end.percent, remaining)
+        val proof =
+            ReceiptTicket(
+                LinearReceipt(
+                    r.fence.epoch,
+                    r.fence.streamGeneration,
+                    requireNotNull(r.origin),
+                    r.lastPoint.copy(
+                        millis = at.inWholeMilliseconds,
+                        strokeLow = end.strokeLow,
+                        strokeHigh = end.strokeHigh,
+                    ),
+                    end,
+                    s.revision,
+                    s.handoff,
+                    s.settled,
+                )
+            )
+        r.lastPoint = end
+        r.awaiting.addLast(proof)
         r.pending++
         r.scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 ticket.await(650)
+                synchronized(wire) {
+                    if (current(r)) {
+                        proof.acknowledged = true
+                        while (r.awaiting.firstOrNull()?.acknowledged == true) receipts.value =
+                            r.awaiting.removeFirst().evidence
+                    }
+                }
             } catch (_: IOException) {
                 fail(r)
             } finally {

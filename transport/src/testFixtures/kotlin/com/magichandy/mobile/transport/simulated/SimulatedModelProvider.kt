@@ -42,7 +42,8 @@ private constructor(
 
     override suspend fun plan(request: ModelRequest): TextResult {
         delay(interval)
-        val fields = (request.schema["properties"] as? JsonObject).orEmpty()
+        val schema = request.ordinarySchema()
+        val fields = (schema["properties"] as? JsonObject).orEmpty()
         return TextResult.Completed(
             buildJsonObject {
                 if ("intent" in fields) put("intent", "check in")
@@ -67,7 +68,14 @@ private constructor(
                 ?.equals("start motion", ignoreCase = true) == true
         val wrapped = (request.schema["properties"] as? JsonObject)?.get("proposal") as? JsonObject
         val schema = wrapped ?: request.schema
-        val choices = (schema["oneOf"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+        val choices =
+            ((schema["oneOf"] ?: schema["anyOf"]) as? JsonArray)
+                .orEmpty()
+                .filterIsInstance<JsonObject>()
+                .flatMap { option ->
+                    (option["oneOf"] as? JsonArray)?.filterIsInstance<JsonObject>()
+                        ?: listOf(option)
+                }
         val fields =
             if (choices.isEmpty()) schema["properties"] as? JsonObject
             else {
@@ -87,7 +95,11 @@ private constructor(
             if ("basis" in fields) put("basis", "Use the current limits.")
             if ("stop" in fields) put("stop", false)
             if ("stay_unchanged" in fields) put("stay_unchanged", JsonNull)
-            if ("edits" in fields) putJsonObject("edits") {}
+            if ("edits" in fields) {
+                if ((fields["edits"] as? JsonObject)?.get("type") == JsonPrimitive("array"))
+                    put("edits", JsonArray(emptyList()))
+                else putJsonObject("edits") {}
+            }
             if ("tempo" in fields && start)
                 putJsonObject("tempo") {
                     put("mode", "steady")
@@ -103,6 +115,12 @@ private constructor(
             preview(part)
         }
         return TextResult.Completed(body)
+    }
+
+    private fun ModelRequest.ordinarySchema(): JsonObject {
+        val proposal =
+            (schema["properties"] as? JsonObject)?.get("proposal") as? JsonObject ?: schema
+        return (proposal["anyOf"] as? JsonArray)?.firstOrNull() as? JsonObject ?: proposal
     }
 
     override suspend fun stream(

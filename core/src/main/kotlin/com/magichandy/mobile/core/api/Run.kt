@@ -25,7 +25,55 @@ public data class RunState(
      * dispatched batch.
      */
     public val pendingPace: Percent? = null,
+    /**
+     * Current hold request and the explicit Return destination, including across a reversible
+     * Pause.
+     */
+    public val hold: MotionHold? = null,
+    /** A moving hold is available only for an active linear or native-tempo participant. */
+    public val canEdge: Boolean = true,
+    /** A user-requested hold adjustment is awaiting the selected model. */
+    public val adjustingHold: Boolean = false,
+    /**
+     * True only after all participants confirm Pause and all prior admitted writes have drained.
+     */
+    public val canResumeMotion: Boolean = true,
+    /** Source of the current reversible Pause. Cleared when motion resumes or the run ends. */
+    public val pausedBy: MotionSource? = null,
 )
+
+/** Progress across the run's participating outputs, following acknowledged commands. */
+public enum class HoldPhase {
+    Queued,
+    Slowing,
+    Holding,
+    Returning,
+    Unavailable,
+}
+
+/** Pace and ownership of a reversible moving hold. Percentages use the active output's family. */
+public data class MotionHold(
+    public val phase: HoldPhase,
+    public val returnPace: Percent,
+    public val holdPace: Percent,
+    public val source: MotionSource,
+    public val departingPace: Percent = returnPace,
+    /** Lowest commanded pace of this output family. Native motor tempo can start above 1%. */
+    public val minimumPace: Percent = Percent(1),
+) {
+    /** True while this moving hold owns Return, including when a reversible Pause covers it. */
+    public val isRequested: Boolean
+        get() =
+            phase == HoldPhase.Queued || phase == HoldPhase.Slowing || phase == HoldPhase.Holding
+
+    /** Whether a strictly gentler or faster change fits this settled hold and the current cap. */
+    public fun allowsAdjustment(gentler: Boolean, topSpeed: Percent): Boolean {
+        val maximum = minOf(returnPace.value, topSpeed.value)
+        return phase == HoldPhase.Holding &&
+            holdPace.value in minimumPace.value..maximum &&
+            if (gentler) holdPace.value > minimumPace.value else holdPace.value < maximum
+    }
+}
 
 /** The run's motion state. Edging is the gentle hold. */
 public enum class RunPhase {
@@ -90,6 +138,8 @@ public data class AutopilotState(
     public val finishTarget: FinishTarget?,
     public val changeFrequency: ChangeFrequency,
     public val checkIns: CheckIns,
+    /** Separate, saved authority for the planner to choose a hold between messages. */
+    public val allowAutomaticHolds: Boolean = false,
 )
 
 /**

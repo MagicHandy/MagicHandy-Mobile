@@ -32,6 +32,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -271,12 +273,15 @@ private constructor(
             val profile = GattProfile.Coyote
             var last: IOException? = null
             repeat(3) {
+                scope.coroutineContext.ensureActive()
+                currentCoroutineContext().ensureActive()
                 var link: BluetoothLink? = null
                 var candidate: CoyoteSession? = null
                 var written = false
                 try {
                     val opened = connector.connect(id, profile, 5.seconds)
                     link = opened
+                    scope.coroutineContext.ensureActive()
                     if (
                         opened.requestMtu(517) < 23 ||
                             !opened

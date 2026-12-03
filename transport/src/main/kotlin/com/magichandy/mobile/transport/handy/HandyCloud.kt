@@ -12,6 +12,7 @@ import com.magichandy.mobile.core.ports.DeviceRef
 import com.magichandy.mobile.core.ports.DeviceTransport
 import com.magichandy.mobile.core.ports.DiagnosticKind
 import com.magichandy.mobile.core.ports.DiagnosticReporter
+import com.magichandy.mobile.core.ports.PlaybackRejected
 import com.magichandy.mobile.core.ports.SliderReading
 import com.magichandy.mobile.core.ports.StopEvidence
 import com.magichandy.mobile.core.ports.WriteResult
@@ -72,11 +73,12 @@ internal fun cloudOwner(
     base: HttpUrl,
     clock: Clock? = null,
     readMounting: () -> Boolean = { false },
+    verifiedStarvationRecovery: Boolean = false,
 ): DeviceTransport {
     require(device.family == DeviceFamily.Handy && device.connection == ConnectionKind.HandyCloud)
     return HandyTransport(
         device,
-        CloudWire(key, appId, client, base, clock),
+        CloudWire(key, appId, client, base, clock, verifiedStarvationRecovery),
         readMounting = readMounting,
     )
 }
@@ -138,7 +140,22 @@ internal class CloudWire(
     client: OkHttpClient,
     private val base: HttpUrl,
     clock: Clock? = null,
+    override val recoveryVerified: Boolean = false,
 ) : TimedHandyWire(clock) {
+    @Volatile
+    override var acceptedStarvingTail: Long? = null
+        private set
+
+    override suspend fun readPlayhead(stream: Long, allowed: () -> Boolean): Long? {
+        if (!allowed()) return null
+        val reply = exchange(normal, "hsp/state", null, allowed)
+        val state = reply.cloudPlayback() ?: return null
+        if (state != HandyPlayback.Starving && state != HandyPlayback.Playing)
+            throw PlaybackRejected(requireNotNull(state.faultKind()))
+        if (reply.longField("stream_id") != stream || !allowed()) return null
+        return reply.longField("current_time")
+    }
+
     @Volatile
     override var latency: Duration? = null
         private set
@@ -290,9 +307,24 @@ internal class CloudWire(
         }
         val request = cloudRequest(command)
         return try {
-            if (exchange(normal, request.path, request.body, allowed).acknowledges(command))
-                WriteResult.Accepted
-            else WriteResult.Uncertain
+            val reply = exchange(normal, request.path, request.body, allowed)
+            if (command is HandyCommand.Add && command.refilling) {
+                acceptedStarvingTail = null
+                val state = reply.cloudPlayback()
+                if (
+                    state == HandyPlayback.Starving &&
+                        recoveryVerified &&
+                        command.recoveryStream != null &&
+                        reply.longField("stream_id") == command.recoveryStream &&
+                        reply.longField("tail_point_stream_index") == command.tail &&
+                        allowed()
+                ) {
+                    acceptedStarvingTail = command.tail
+                    return WriteResult.Accepted
+                }
+                state?.faultKind()?.let { throw PlaybackRejected(it) }
+            }
+            if (reply.acknowledges(command)) WriteResult.Accepted else WriteResult.Uncertain
         } catch (failure: IOException) {
             if (failure !is StaleCloudRequest && failure.cause !is StaleCloudRequest) throw failure
             DiagnosticReporter.record(DiagnosticKind.WriteFenced)

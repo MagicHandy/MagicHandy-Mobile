@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,9 +15,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,7 +37,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -48,6 +50,7 @@ import com.magichandy.mobile.core.api.AppState
 import com.magichandy.mobile.core.api.Author
 import com.magichandy.mobile.core.api.AutopilotStatus
 import com.magichandy.mobile.core.api.ChatEntry
+import com.magichandy.mobile.core.api.MotionSource
 import com.magichandy.mobile.core.api.RunPhase
 import com.magichandy.mobile.core.api.SendBlock
 import com.magichandy.mobile.core.api.UserIntent
@@ -55,11 +58,10 @@ import com.magichandy.mobile.core.api.canSendMessage
 import com.magichandy.mobile.core.api.isChatStopMessage
 import com.magichandy.mobile.ui.components.AppButton
 import com.magichandy.mobile.ui.components.AppIcons
-import com.magichandy.mobile.ui.components.ButtonKind
-import com.magichandy.mobile.ui.components.ButtonRow
 import com.magichandy.mobile.ui.components.DotTone
 import com.magichandy.mobile.ui.components.StatusDot
 import com.magichandy.mobile.ui.format.Words
+import com.magichandy.mobile.ui.live.holdLabel
 import com.magichandy.mobile.ui.theme.MagicHandyTheme
 import com.magichandy.mobile.ui.voice.MicButton
 import com.magichandy.mobile.ui.voice.VoiceBar
@@ -67,10 +69,8 @@ import com.magichandy.mobile.ui.voice.VoiceStrip
 import com.magichandy.mobile.ui.voice.VoiceUi
 
 /**
- * The deck (board V-Chat): the Now playing strip, the play actions while something plays, and the
- * composer. While typing it keeps only the strip and the composer (board V-Keyboard). With no chat
- * model, Choose an AI sits above the composer; the draft is kept while it's open. While voice input
- * listens, the voice bar takes the composer's place (board V-VoiceListen).
+ * Chat's motion controls and composer. An active Edge hold takes the place of the Now playing
+ * strip. The controls can scroll when space is tight, independently of the draft and Stop.
  */
 @Composable
 fun ChatDeck(
@@ -82,46 +82,67 @@ fun ChatDeck(
     onChooseAi: () -> Unit = {},
     voice: VoiceUi = VoiceUi.None,
 ) {
-    val colors = MagicHandyTheme.colors
-    val shape = MagicHandyTheme.shapes.sheet
-    val isLive = state.run.phase != RunPhase.Idle || state.autopilot.status != AutopilotStatus.Off
-    Column(
-        modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(colors.surface)
-            .border(MagicHandyTheme.dimens.hairline, colors.strongLine, shape)
-            .padding(horizontal = MagicHandyTheme.dimens.m, vertical = MagicHandyTheme.dimens.cozy),
-        verticalArrangement = Arrangement.spacedBy(MagicHandyTheme.dimens.s),
-    ) {
-        NowPlayingStrip(state, onOpenLive)
-        if (isLive && !isTyping) DeckActions(state, onIntent)
-        if (state.chat.sendBlockedBy == SendBlock.NoChatModel && !isTyping) {
-            AppButton(
-                stringResource(
-                    if (state.models.chatNeedsSignIn) R.string.connection_needs_sign_in
-                    else R.string.ready_choose_ai
-                ),
-                onChooseAi,
-                modifier = Modifier.fillMaxWidth(),
-                height = MagicHandyTheme.dimens.compactControl,
-                hasChevron = true,
-            )
-        }
-        VoiceStrip(voice)
-        val drafts = rememberSaveableStateHolder()
-        val ids = remember(state.chat.chats) { state.chat.chats.map { it.id.value }.toSet() }
-        var knownChats by remember { mutableStateOf(ids) }
-        LaunchedEffect(ids, state.chat.chatId) {
-            (knownChats - ids).forEach(drafts::removeState)
-            knownChats = ids
-            if (state.chat.chatId != null) drafts.removeState("unsaved-chat")
-        }
-        if (voice.state.listening != null) VoiceBar(voice)
-        else {
-            drafts.SaveableStateProvider(state.chat.chatId?.value ?: "unsaved-chat") {
-                Composer(state, onIntent, voice)
+    val dim = MagicHandyTheme.dimens
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val compactShelf = isTyping && constraints.hasBoundedHeight && maxHeight < dim.touch * 7
+        // Reserve reading space when the keyboard and larger type are competing for height.
+        val deckLimit =
+            if (constraints.hasBoundedHeight && maxHeight >= dim.touch * 3) {
+                Modifier.heightIn(max = maxHeight - dim.touch)
+            } else Modifier
+        Column(
+            deckLimit
+                .fillMaxWidth()
+                .clip(MagicHandyTheme.shapes.sheet)
+                .background(MagicHandyTheme.colors.surface)
+                .border(
+                    dim.hairline,
+                    MagicHandyTheme.colors.strongLine,
+                    MagicHandyTheme.shapes.sheet,
+                )
+                .padding(horizontal = dim.m, vertical = if (compactShelf) dim.snug else dim.cozy),
+            verticalArrangement = Arrangement.spacedBy(dim.s),
+        ) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState(), reverseScrolling = true),
+                verticalArrangement = Arrangement.spacedBy(dim.s),
+            ) {
+                ChatMotionControls(state, isTyping, compactShelf, onIntent, onOpenLive)
+                if (state.chat.sendBlockedBy == SendBlock.NoChatModel && !isTyping) {
+                    AppButton(
+                        stringResource(
+                            if (state.models.chatNeedsSignIn) R.string.connection_needs_sign_in
+                            else R.string.ready_choose_ai
+                        ),
+                        onChooseAi,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = dim.compactControl,
+                        hasChevron = true,
+                    )
+                }
+                VoiceStrip(voice)
             }
+            ChatInput(state, onIntent, voice)
+        }
+    }
+}
+
+@Composable
+private fun ChatInput(state: AppState, onIntent: (UserIntent) -> Unit, voice: VoiceUi) {
+    val drafts = rememberSaveableStateHolder()
+    val ids = remember(state.chat.chats) { state.chat.chats.map { it.id.value }.toSet() }
+    var knownChats by remember { mutableStateOf(ids) }
+    LaunchedEffect(ids, state.chat.chatId) {
+        (knownChats - ids).forEach(drafts::removeState)
+        knownChats = ids
+        if (state.chat.chatId != null) drafts.removeState("unsaved-chat")
+    }
+    if (voice.state.listening != null) VoiceBar(voice)
+    else {
+        drafts.SaveableStateProvider(state.chat.chatId?.value ?: "unsaved-chat") {
+            Composer(state, onIntent, voice)
         }
     }
 }
@@ -204,6 +225,19 @@ private fun stripContent(state: AppState): StripContent {
     val run = state.run
     val colors = MagicHandyTheme.colors
     val mono = MagicHandyTheme.type.mono.fontFamily
+    state.motionFault?.let { fault ->
+        return StripContent(
+            if (fault.unconfirmed > 0 || fault.pending > 0) DotTone.Warn else DotTone.Idle,
+            AnnotatedString(stringResource(R.string.fault_run_ended, Words.clockTime(fault.at))),
+        )
+    }
+    if (run.phase == RunPhase.Paused && !run.canResumeMotion)
+        return StripContent(DotTone.Warn, AnnotatedString(stringResource(R.string.awaiting_pause)))
+    if (run.phase == RunPhase.Paused && run.pausedBy == MotionSource.Autopilot)
+        return StripContent(DotTone.Idle, AnnotatedString(stringResource(R.string.pause_automatic)))
+    run.hold?.let {
+        return StripContent(DotTone.Accent, AnnotatedString(holdLabel(it, run.phase)))
+    }
     if (run.isPlanningHeld) {
         val held =
             if (run.phase == RunPhase.Playing) R.string.strip_held_playing
@@ -259,56 +293,6 @@ private fun stripContent(state: AppState): StripContent {
             } else {
                 StripContent(DotTone.Faint, AnnotatedString(stringResource(R.string.strip_idle)))
             }
-    }
-}
-
-/** Autopilot, Pause and Edge in one row; with large text they stack rather than break a word. */
-@Composable
-private fun DeckActions(state: AppState, onIntent: (UserIntent) -> Unit) {
-    val autopilot = state.autopilot.status
-    val phase = state.run.phase
-    ButtonRow(
-        weights = listOf(1.4f, 1f, 1f),
-        modifier = Modifier.fillMaxWidth(),
-        gap = MagicHandyTheme.dimens.snug,
-    ) {
-        AppButton(
-            text = stringResource(R.string.deck_autopilot),
-            onClick = {
-                onIntent(
-                    when (autopilot) {
-                        AutopilotStatus.Off -> UserIntent.StartAutopilot
-                        AutopilotStatus.Paused -> UserIntent.ResumeAutopilot
-                        AutopilotStatus.Active,
-                        AutopilotStatus.Held -> UserIntent.TurnOffAutopilot
-                    }
-                )
-            },
-            kind =
-                if (autopilot == AutopilotStatus.Off) ButtonKind.Outline else ButtonKind.Selected,
-            leading =
-                if (autopilot == AutopilotStatus.Active) {
-                    { StatusDot(DotTone.Accent) }
-                } else {
-                    null
-                },
-            modifier = Modifier.semantics { selected = autopilot != AutopilotStatus.Off },
-        )
-        val isPaused = phase == RunPhase.Paused
-        AppButton(
-            text = stringResource(if (isPaused) R.string.deck_resume else R.string.deck_pause),
-            onClick = {
-                onIntent(if (isPaused) UserIntent.ResumeMotion else UserIntent.PauseMotion)
-            },
-            isEnabled = phase != RunPhase.Idle,
-        )
-        val isEdging = phase == RunPhase.Edging
-        AppButton(
-            text = stringResource(R.string.deck_edge),
-            onClick = { onIntent(UserIntent.SetEdge(!isEdging)) },
-            kind = if (isEdging) ButtonKind.Selected else ButtonKind.Outline,
-            isEnabled = phase == RunPhase.Playing || isEdging,
-        )
     }
 }
 

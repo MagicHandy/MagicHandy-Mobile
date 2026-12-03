@@ -28,6 +28,8 @@ internal class HandyMotionAtlasTest {
     fun capture() {
         val root = File(requireNotNull(System.getenv("MAGICHANDY_MOTION_REFERENCE")))
         val destination = File(requireNotNull(System.getenv("MAGICHANDY_MOTION_CAPTURE")))
+        val horizon = System.getenv("MAGICHANDY_ATLAS_HORIZON_MS")?.toLong() ?: 12000L
+        require(horizon > 0 && horizon < Long.MAX_VALUE)
         destination.mkdirs()
         val inputs = requireNotNull(root.listFiles()).filter { it.extension == "json" }.sorted()
         require(inputs.isNotEmpty())
@@ -38,7 +40,7 @@ internal class HandyMotionAtlasTest {
                 continue
             val result =
                 try {
-                    captureCase(data)
+                    captureCase(data, horizon)
                 } catch (failure: IllegalArgumentException) {
                     buildJsonObject { put("error", failure.message) }
                 }
@@ -46,7 +48,7 @@ internal class HandyMotionAtlasTest {
         }
     }
 
-    private fun captureCase(input: JsonObject): JsonObject {
+    private fun captureCase(input: JsonObject, horizon: Long): JsonObject {
         val model = HandyModel.calibration(listOf(input.getValue("model").jsonPrimitive.content))
         val spec = input.getValue("score").jsonObject
         val score = if ("gesture" in spec) gesture(spec) else spec.layeredScore()
@@ -70,7 +72,7 @@ internal class HandyMotionAtlasTest {
             )
         val frames = mutableListOf<MotionFrame>()
         val chunks = mutableListOf<Int>()
-        while (sampler.nextSampleMillis <= 12000) {
+        while (sampler.nextSampleMillis <= horizon) {
             val chunk = sampler.nextChunk()
             chunks.add(chunk.size)
             frames += chunk
@@ -78,11 +80,11 @@ internal class HandyMotionAtlasTest {
         var maxError = 0.0
         var peakSpeed = 0.0
         for ((a, b) in frames.zipWithNext()) {
-            if (a.timeMillis >= 12000) break
+            if (a.timeMillis >= horizon) break
             val slope =
                 (b.position.value - a.position.value).toDouble() / (b.timeMillis - a.timeMillis)
             peakSpeed = maxOf(peakSpeed, abs(slope) * 1000)
-            for (at in a.timeMillis..minOf(12000, b.timeMillis)) {
+            for (at in a.timeMillis..minOf(horizon, b.timeMillis)) {
                 val encoded = a.position.value + (at - a.timeMillis) * slope
                 maxError = maxOf(maxError, abs(encoded - timeline.sampleAt(at).position))
             }
@@ -100,7 +102,7 @@ internal class HandyMotionAtlasTest {
             put("chunks", buildJsonArray { chunks.forEach { add(it) } })
             put(
                 "turns",
-                buildJsonArray { timeline.knotTimes(0, 12001).sorted().forEach { add(it) } },
+                buildJsonArray { timeline.knotTimes(0, horizon + 1).sorted().forEach { add(it) } },
             )
             put(
                 "wire",
