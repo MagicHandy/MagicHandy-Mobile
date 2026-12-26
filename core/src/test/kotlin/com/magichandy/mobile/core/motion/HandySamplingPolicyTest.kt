@@ -380,4 +380,57 @@ internal class HandySamplingPolicyTest {
             assertTrue(plan.fittedSpeed(HandyModel.Original) in 0.0..25.1)
         }
     }
+
+    @Test
+    fun `an unreachable mid-stroke handoff on the first unsent millisecond is released cleanly`() {
+        val model = HandyModel.Standard
+        val first =
+            LayeredScore(
+                low = 0,
+                high = 100,
+                speed = 100,
+                floor = 100,
+                ceiling = 100,
+                layers = emptyList(),
+            )
+        val second =
+            LayeredScore(
+                low = 10,
+                high = 90,
+                speed = 80,
+                floor = 80,
+                ceiling = 80,
+                layers = emptyList(),
+            )
+        val timeline = ScoreTimeline(100, model, PlaybackPosition())
+        assertTrue(timeline.install(first, assertNotNull(compileScore(first, model)), 0, 0))
+        val path =
+            object : ContinuousPath by timeline {
+                override fun isReleasableHandoff(timeMillis: Long): Boolean = timeMillis == 1001L
+
+                override fun knotTimes(start: Long, end: Long): Set<Long> =
+                    timeline.knotTimes(start, end) +
+                        if (1001L in start until end) setOf(1001L) else emptySet()
+            }
+        val sampler = BufferedSampler(path, BufferedFit.Precise)
+        val frames = buildList { repeat(5) { addAll(sampler.nextChunk()) } }
+        assertTrue(frames.isNotEmpty())
+        assertTrue(
+            timeline.install(
+                second,
+                assertNotNull(compileScore(second, model)),
+                sampler.nextSampleMillis,
+                0,
+            )
+        )
+        val after = buildList { repeat(5) { addAll(sampler.nextChunk()) } }
+        for ((a, b) in (frames + after).zipWithNext()) {
+            val dt = b.timeMillis - a.timeMillis
+            assertTrue(
+                dt > 0 &&
+                    1000.0 * abs(b.position.value - a.position.value) / dt <=
+                        model.travelRate(100) + 1e-7
+            )
+        }
+    }
 }

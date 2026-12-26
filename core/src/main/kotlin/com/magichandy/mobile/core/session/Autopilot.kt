@@ -253,6 +253,12 @@ internal class Autopilot(
         safety.autopilot(epoch, false)
     }
 
+    fun observeEngine(state: EngineState) {
+        if (owner != null && state.epoch == owner) {
+            paceHistory.observe(state, ui.value.run.limits.topSpeed.value)
+        }
+    }
+
     fun epochChanged(epoch: Epoch) {
         edge.feedback.chatChanged()
         if (owner != null && owner != epoch) reset()
@@ -402,6 +408,12 @@ internal class Autopilot(
                                 ui.value.devices.devices.map { it.id to it.membership }
                 )
                     continue
+                val blockedAtApply = devices.playback.startRefusal()
+                if (blockedAtApply != null) {
+                    devices.refused(blockedAtApply)
+                    pause(true)
+                    break
+                }
                 if (!apply(epoch, serial, step)) {
                     if (step.holdControl != null && current(epoch, serial)) {
                         status(AutopilotStatus.Held)
@@ -410,8 +422,7 @@ internal class Autopilot(
                         continue
                     }
                     if (current(epoch, serial)) {
-                        if (!devices.playback.hasRunRoster())
-                            devices.refused(StartRefusal.NoDeviceInRun)
+                        devices.playback.startRefusal()?.let(devices::refused)
                         pause(true)
                     }
                     break
@@ -475,6 +486,12 @@ internal class Autopilot(
         while (current(epoch, serial)) {
             delay(timing.speech(next))
             if (ui.value.autopilot.status == AutopilotStatus.Held) continue
+            val blocked = devices.playback.startRefusal()
+            if (blocked != null) {
+                devices.refused(blocked)
+                pause(true)
+                return
+            }
             val type = if (ui.value.autopilot.checkIns == CheckIns.Talk) "talk" else "speech"
             val persona = d.settings.state.value.activePersona
             val requestedModel = model()
@@ -538,10 +555,15 @@ internal class Autopilot(
         }
         val score = step.score
         if (score == null || score == engine.state.value.score?.score) {
-            holds++
-            return step.vibration?.let {
-                devices.playback.applyVibration(epoch, it, MotionSource.Autopilot)
-            } ?: true
+            val applied =
+                step.vibration?.let {
+                    devices.playback.applyVibration(epoch, it, MotionSource.Autopilot)
+                } ?: true
+            if (applied) {
+                holds++
+                paceHistory.recordHold(engine.state.value, ui.value.run.limits.topSpeed.value)
+            }
+            return applied
         }
         if (
             !devices.playback.applyScore(
@@ -592,7 +614,6 @@ internal class Autopilot(
                         paceHistory.matched(
                             engine.state.value,
                             ui.value.run.limits.topSpeed.value,
-                            holds,
                         )
                     else null,
             )

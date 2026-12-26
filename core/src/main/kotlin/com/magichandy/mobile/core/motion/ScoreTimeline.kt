@@ -110,6 +110,16 @@ internal class ScoreTimeline(
         }
     }
 
+    override fun isReleasableHandoff(timeMillis: Long): Boolean {
+        val path = sections
+        val index = path.indexOfFirst { it.start == timeMillis }
+        if (index <= 0) return false
+        val prior = path[index - 1]
+        val priorAt = timeMillis + prior.offset
+        if (priorAt in prior.path.knotTimes(priorAt, priorAt + 1)) return false
+        return abs(stateAt(timeMillis).velocity) > 1e-9
+    }
+
     fun positionAt(millis: Long): PlaybackPosition {
         val score = selected ?: return manual.positionAt(millis).copy(holdBaseline = holdReference)
         val path = sections

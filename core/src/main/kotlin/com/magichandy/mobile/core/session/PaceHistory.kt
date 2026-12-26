@@ -15,48 +15,75 @@ import kotlinx.serialization.json.put
 internal class PaceHistory {
     private val paceHistory = ArrayDeque<JsonObject>()
     private var lastMeasured: ScoreRequest? = null
-    private var lastHoldCount = -1
+    private var lastFitted: Double? = null
 
     fun clear() {
         paceHistory.clear()
         lastMeasured = null
-        lastHoldCount = -1
+        lastFitted = null
     }
 
-    fun matched(state: EngineState, topSpeed: Int, holds: Int): JsonArray? {
-        val pace = state.appliedPace ?: return null
+    /** Records each accepted Layered loop once when the engine confirms its batch. */
+    fun observe(state: EngineState, topSpeed: Int) {
+        val pace = state.appliedPace ?: return
         if (
             state.score !== pace.request ||
                 state.edgeRequested ||
-                state.pendingEditAt != null ||
                 pace.request.score.speed > topSpeed ||
-                state.members.isEmpty()
+                !state.hasLinearMember()
         )
-            return null
-        if (
-            state.members.none {
-                state.owners[it]?.device?.family in
-                    setOf(
-                        DeviceFamily.Handy,
-                        DeviceFamily.AutoblowUltra,
-                        DeviceFamily.LinearActuator,
-                    )
-            }
+            return
+        if (pace.request === lastMeasured) return
+        append(
+            setting = pace.request.score.speed,
+            fitted = pace.fitted,
+            fromChat = pace.request.source == MotionSource.Chat,
         )
-            return null
-        if (pace.request !== lastMeasured || holds != lastHoldCount) {
-            paceHistory.addLast(
-                buildJsonObject {
-                    put("setting", pace.request.score.speed)
-                    put("fitted_mean", (pace.fitted * 10).roundToInt() / 10.0)
-                    if (pace.request !== lastMeasured && pace.request.source == MotionSource.Chat)
-                        put("from_chat", true)
-                }
-            )
-            lastMeasured = pace.request
-            lastHoldCount = holds
-            if (paceHistory.size > 6) paceHistory.removeFirst()
-        }
+        lastMeasured = pace.request
+        lastFitted = pace.fitted
+    }
+
+    /** Carries the latest applied fit through an Autopilot hold without attributing older Chat. */
+    fun recordHold(state: EngineState, topSpeed: Int) {
+        observe(state, topSpeed)
+        val current = state.score ?: return
+        if (state.edgeRequested || current.score.speed > topSpeed || !state.hasLinearMember())
+            return
+        val fitted =
+            state.appliedPace?.takeIf { it.request === current }?.fitted
+                ?: lastFitted?.takeIf { lastMeasured?.score?.speed == current.score.speed }
+                ?: return
+        append(setting = current.score.speed, fitted = fitted, fromChat = false)
+    }
+
+    fun matched(state: EngineState, topSpeed: Int): JsonArray? {
+        observe(state, topSpeed)
+        if (state.edgeRequested || !state.hasLinearMember()) return null
+        val activeSpeed = state.score?.score?.speed
+        if (activeSpeed != null && activeSpeed > topSpeed) return null
+        if (paceHistory.isEmpty()) return null
         return JsonArray(paceHistory.toList())
     }
+
+    private fun append(setting: Int, fitted: Double, fromChat: Boolean) {
+        paceHistory.addLast(
+            buildJsonObject {
+                put("setting", setting)
+                put("fitted_mean", (fitted * 10).roundToInt() / 10.0)
+                if (fromChat) put("from_chat", true)
+            }
+        )
+        if (paceHistory.size > 6) paceHistory.removeFirst()
+    }
 }
+
+private fun EngineState.hasLinearMember(): Boolean =
+    members.isNotEmpty() &&
+        members.any {
+            owners[it]?.device?.family in
+                setOf(
+                    DeviceFamily.Handy,
+                    DeviceFamily.AutoblowUltra,
+                    DeviceFamily.LinearActuator,
+                )
+        }
