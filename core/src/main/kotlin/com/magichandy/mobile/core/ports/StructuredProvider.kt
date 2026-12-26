@@ -12,6 +12,8 @@ public data class ModelRequest(
     public val outputAllowance: Int = 0,
     /** Previously committed dialogue trimmed during provider budget admission. */
     public val historyMessagesDropped: Int = 0,
+    /** Only a continuous motion decision, excluding dialogue, check-ins and native tempo. */
+    public val continuousPlan: Boolean = false,
 )
 
 /** Providers negotiating a response contract. Raw model JSON is private to the validator. */
