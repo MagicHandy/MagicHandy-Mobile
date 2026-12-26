@@ -28,7 +28,7 @@ private fun record(vararg fields: Pair<String, JsonElement>) =
 
 private val none = schema("""{"type":"null"}""")
 private val level = schema("""{"type":"integer","minimum":0,"maximum":100}""")
-private val zero = schema("""{"type":"integer","const":0}""")
+private val zero = schema("""{"type":"integer","enum":[0]}""")
 private val noPeriod = schema("""{"type":"number","minimum":0,"maximum":0}""")
 private val cyclic =
     arrayOf(
@@ -37,11 +37,11 @@ private val cyclic =
         "max_percent" to level,
         "period_seconds" to schema("""{"type":"number","minimum":0.5,"maximum":30}"""),
     )
-private val steady = "mode" to schema("""{"type":"string","const":"steady"}""")
+private val steady = "mode" to schema("""{"type":"string","enum":["steady"]}""")
 private val patterns =
     listOf(
         record(
-            "mode" to schema("""{"type":"string","const":"follow"}"""),
+            "mode" to schema("""{"type":"string","enum":["follow"]}"""),
             "min_percent" to level,
             "max_percent" to level,
             "period_seconds" to noPeriod,
@@ -71,7 +71,7 @@ private val patterns =
     )
 private val silence =
     record(
-        "mode" to schema("""{"type":"string","const":"off"}"""),
+        "mode" to schema("""{"type":"string","enum":["off"]}"""),
         "min_percent" to zero,
         "max_percent" to zero,
         "period_seconds" to noPeriod,
@@ -82,6 +82,7 @@ internal data class PlanningSchema(
     val solo: Boolean,
     val directional: Boolean,
     val advancedPlan: Boolean,
+    val advancedLayeredPlan: Boolean,
     val compactGroups: Boolean,
 ) {
     companion object {
@@ -90,19 +91,26 @@ internal data class PlanningSchema(
             val active = c.mode == MotionMode.Layered || c.mode == MotionMode.Simple
             val plan = purpose == "plan" || purpose == "plan-local"
             return PlanningSchema(
-                advanced && active && c.vibrator.isNotEmpty() && !c.paused && purpose != "talk",
-                !c.running && c.vibrator == "/vibrator-only",
-                advanced &&
-                    c.mode == MotionMode.Layered &&
-                    c.current is LayeredScore &&
-                    c.running &&
-                    !c.paused &&
-                    !c.local &&
-                    !c.autopilot &&
-                    purpose == null &&
-                    c.language.tag() == "en",
-                advanced && active && plan,
-                !advanced && c.local && c.mode == MotionMode.Layered && plan,
+                phrases =
+                    advanced && active && c.vibrator.isNotEmpty() && !c.paused && purpose != "talk",
+                solo = !c.running && c.vibrator == "/vibrator-only",
+                directional =
+                    advanced &&
+                        c.mode == MotionMode.Layered &&
+                        c.current is LayeredScore &&
+                        c.running &&
+                        !c.paused &&
+                        !c.local &&
+                        !c.autopilot &&
+                        purpose == null &&
+                        c.language.tag() == "en",
+                advancedPlan = advanced && active && plan,
+                advancedLayeredPlan =
+                    advanced &&
+                        c.mode == MotionMode.Layered &&
+                        plan &&
+                        c.vibrator != "/vibrator-only",
+                compactGroups = !advanced && c.local && c.mode == MotionMode.Layered && plan,
             )
         }
     }
@@ -110,7 +118,7 @@ internal data class PlanningSchema(
     fun guidance(): String = buildString {
         if (phrases) {
             append(
-                "\nFor steady use level_percent or matching endpoints. Wave and pulse may add beats (1-6), rest_percent (0-75 at minimum), rise_percent (20-80), accent (even, first, build, fade), restart (true only on request). Use null for defaults. Each beat needs at least 0.5 s after rest. Accents need multiple beats. Respect requested levels, counts and fixed patterns even if motor steps repeat."
+                "\nFor steady use level_percent or matching endpoints. Wave and pulse may add beats (1-6), rest_percent (0-75 at minimum), rise_percent (20-80), accent (even, first, build, fade), restart (true only on request). Use null for defaults. Each beat needs at least 0.5 s after rest. Accents need multiple beats. If cycle_preview_levels is 1 or cycle_accent_may_merge is true and variation is free, widen the band or simplify grouping without raising Max. Respect requested levels, counts and fixed patterns even if motor steps repeat."
             )
             if (solo && advancedPlan)
                 append(
@@ -125,10 +133,15 @@ internal data class PlanningSchema(
             append(
                 "\nUse one edits object, or split disjoint controls and change_by fields across groups. Avoid duplicate or conflicting edits."
             )
-        if (advancedPlan)
+        if (advancedPlan) {
             append(
                 "\nChoose next_check_seconds from 4 to 300 after application. Treat the usual frequency window as a preference. A hold keeps the current pattern."
             )
+            if (advancedLayeredPlan)
+                append(
+                    " When recent_pace_oldest_first is present, compare setting against fitted_mean travel, avoid compounding slowdowns, and do not repeat a one-time chat adjustment on later turns."
+                )
+        }
     }
 
     fun apply(root: JsonObject): JsonObject {
@@ -148,24 +161,29 @@ internal data class PlanningSchema(
                 }
             )
         val updated = props.toMutableMap()
+        var required = (node["required"] as? JsonArray)?.toMutableList()
         props["proposal"]?.let { updated["proposal"] = branch(it.jsonObject) }
         val vibration = props["vibration"] as? JsonObject
         if (phrases && vibration != null && vibration["type"] != JsonPrimitive("null")) {
             // A combined Chat start has a required object instead of a nullable union.
             // Only a linked start can silence the companion while starting another device.
-            val required = vibration["type"] == JsonPrimitive("object")
+            val requiredObject = vibration["type"] == JsonPrimitive("object")
             updated["vibration"] =
                 when {
-                    solo && (advancedPlan || required) -> choice(*patterns.toTypedArray())
-                    required -> choice(silence, *patterns.toTypedArray())
+                    solo && (advancedPlan || requiredObject) -> choice(*patterns.toTypedArray())
+                    requiredObject -> choice(silence, *patterns.toTypedArray())
                     else -> choice(none, silence, *patterns.toTypedArray())
                 }
         }
         val edits = props["edits"] as? JsonObject
         if (edits != null) {
-            if (advancedPlan && "next_check_seconds" !in props)
+            if (advancedPlan) {
                 updated["next_check_seconds"] =
                     schema("""{"type":"integer","minimum":4,"maximum":300}""")
+                val key = JsonPrimitive("next_check_seconds")
+                if (required == null) required = mutableListOf(key)
+                else if (key !in required) required.add(key)
+            }
             if (directional) updated["edits"] = edits.withDirection()
             if (compactGroups && "controls" in edits["properties"]?.jsonObject.orEmpty()) {
                 // Only split numeric groups need this alternative. Duplicating the whole
@@ -174,7 +192,14 @@ internal data class PlanningSchema(
                     edits.getValue("properties").jsonObject.filterKeys {
                         it == "controls" || it == "change_by"
                     }
-                val group = JsonObject(edits + ("properties" to JsonObject(fields)))
+                val group =
+                    JsonObject(
+                        edits +
+                            mapOf(
+                                "properties" to JsonObject(fields),
+                                "required" to JsonArray(emptyList()),
+                            )
+                    )
                 updated["edits"] =
                     choice(
                         edits,
@@ -188,7 +213,11 @@ internal data class PlanningSchema(
                     )
             }
         }
-        return JsonObject(node + ("properties" to JsonObject(updated)))
+        val extra = buildMap {
+            put("properties", JsonObject(updated))
+            required?.let { put("required", JsonArray(it)) }
+        }
+        return JsonObject(node + extra)
     }
 }
 

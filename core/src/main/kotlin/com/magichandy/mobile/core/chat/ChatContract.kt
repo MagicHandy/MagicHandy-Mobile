@@ -155,9 +155,11 @@ internal object ChatContract {
         }
         // Some 16k local Autopilot templates lack a compact variant. Reserve room for
         // the correction without removing user history, settings or validation rules.
+        val localCompactPlan =
+            c.local && c.level != CapabilityLevel.Advanced && purpose == "plan-local"
         if (
             c.local &&
-                (c.autopilot && purpose == null || options.compactGroups) &&
+                (c.autopilot && purpose == null || localCompactPlan) &&
                 compact == null &&
                 developer.utf8Length() + 4096 > budget.limitBytes
         ) {
@@ -165,7 +167,7 @@ internal object ChatContract {
             val start = rendered.indexOf("\nExamples:\n")
             val end = rendered.indexOf("\n\n", start + 1)
             if (start >= 0 && end > start) developer = wording(rendered.removeRange(start, end))
-            if (options.compactGroups)
+            if (localCompactPlan)
                 template = JsonObject(full + ("suffix" to JsonPrimitive(compactPlanTask)))
         }
         if (hasHistoryGap)

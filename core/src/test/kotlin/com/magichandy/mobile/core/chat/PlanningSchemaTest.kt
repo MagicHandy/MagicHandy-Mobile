@@ -5,6 +5,7 @@ import com.magichandy.mobile.core.api.CapabilityLevel
 import com.magichandy.mobile.core.api.MotionMode
 import com.magichandy.mobile.core.ports.TextMessage
 import com.magichandy.mobile.core.ports.TextRole
+import com.magichandy.mobile.core.score.GestureScore
 import com.magichandy.mobile.core.score.LayeredScore
 import com.magichandy.mobile.core.score.PhraseGroup
 import kotlin.test.Test
@@ -13,6 +14,8 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 
 internal class PlanningSchemaTest {
     private val current =
@@ -142,32 +145,108 @@ internal class PlanningSchemaTest {
     @Test
     fun `Simple local planning still fits a 16k window with grouped edits`() {
         for (locale in AppLanguage.entries.filter { it != AppLanguage.System }) {
-            val ctx =
-                active.copy(
-                    language = locale,
-                    level = CapabilityLevel.Simple,
-                    local = true,
-                    current = LayeredScore(),
-                    autopilot = true,
-                )
+            for (mode in listOf(MotionMode.Layered, MotionMode.Simple)) {
+                val ctx =
+                    active.copy(
+                        mode = mode,
+                        language = locale,
+                        level = CapabilityLevel.Simple,
+                        local = true,
+                        current =
+                            if (mode == MotionMode.Layered) LayeredScore() else GestureScore(),
+                        autopilot = true,
+                    )
+                val req =
+                    checkNotNull(
+                        ChatContract.compose(
+                            ctx,
+                            listOf(TextMessage(TextRole.User, "x".repeat(500))),
+                            16384,
+                            purpose = "plan-local",
+                        )
+                    )
+                if (mode == MotionMode.Layered) {
+                    assertTrue(
+                        req.schema.accepts(
+                            modelObject(
+                                """{"basis":"Hold","reply":"","edits":[{"controls":{"speed_percent":30}},{"controls":{"min_percent":12}}]}"""
+                            ),
+                            true,
+                        )
+                    )
+                } else {
+                    assertTrue(
+                        req.schema.accepts(
+                            modelObject("""{"basis":"Hold","reply":"Hold.","edits":[]}"""),
+                            true,
+                        )
+                    )
+                }
+                assertTrue("current_score" in req.messages.first().text)
+            }
+        }
+    }
+
+    @Test
+    fun `Advanced local planning requires next_check_seconds for strict schemas`() {
+        for (mode in listOf(MotionMode.Layered, MotionMode.Simple)) {
+            val ctx = active.copy(mode = mode, local = true, current = null, running = false)
             val req =
                 checkNotNull(
                     ChatContract.compose(
                         ctx,
-                        listOf(TextMessage(TextRole.User, "x".repeat(500))),
-                        16384,
+                        history,
+                        65536,
                         purpose = "plan-local",
+                        timingFloor = 45,
                     )
                 )
+            val required = req.schema.getValue("required").jsonArray
+            assertTrue(JsonPrimitive("next_check_seconds") in required)
+            val edits = if (mode == MotionMode.Layered) "{}" else "[]"
+            assertFalse(
+                req.schema.accepts(modelObject("""{"edits":$edits,"reply":"Hold."}"""), true)
+            )
             assertTrue(
                 req.schema.accepts(
-                    modelObject(
-                        """{"basis":"Hold","reply":"","edits":[{"controls":{"speed_percent":30}},{"controls":{"min_percent":12}}]}"""
-                    ),
+                    modelObject("""{"edits":$edits,"reply":"Hold.","next_check_seconds":4}"""),
                     true,
                 )
             )
-            assertTrue("current_score" in req.messages.first().text)
         }
+    }
+
+    @Test
+    fun `geometry conflicts are rejected while independent pace edits remain allowed`() {
+        for (raw in
+            listOf(
+                """{"geometry":"full_slider","stroke_width":{"min_percent":20,"max_percent":40}}""",
+                """{"geometry":"full_band","layers":[{"axis":"range","amount_percent":50,"period_cycles":8,"phase_percent":0,"shape":"drift"}]}""",
+                """{"geometry":"full_and_tip","remove_layers":["range"]}""",
+                """{"geometry":"full_and_base","stroke_width":{"min_percent":20,"max_percent":50}}""",
+                """{"geometry":"tip_anchor","layers":[{"axis":"center","amount_percent":40,"period_cycles":8,"phase_percent":0,"shape":"drift"}]}""",
+            )) {
+            assertFailsWith<IllegalArgumentException>(raw) {
+                LayeredScore().edited(modelObject(raw))
+            }
+        }
+        val valid =
+            LayeredScore()
+                .edited(
+                    modelObject(
+                        """{"geometry":"full_band","layers":[{"axis":"pace","amount_percent":12,"period_cycles":10,"phase_percent":0,"shape":"drift"}]}"""
+                    )
+                )
+        assertEquals(valid.high - valid.low, valid.floor)
+    }
+
+    @Test
+    fun `rebound travel diagnostic distinguishes vanishing rebounds from active decay`() {
+        val vanished = GestureScore(width = 12, mix = 50, rebounds = 2, decay = 50)
+        assertFalse(vanished.reboundsAffectTravel())
+        val activeRebound = GestureScore(width = 35, mix = 50, rebounds = 2, decay = 75)
+        assertTrue(activeRebound.reboundsAffectTravel())
+        assertFalse(activeRebound.copy(mix = 0).reboundsAffectTravel())
+        assertFalse(activeRebound.copy(rebounds = 0).reboundsAffectTravel())
     }
 }

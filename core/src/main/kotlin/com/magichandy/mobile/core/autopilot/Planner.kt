@@ -30,6 +30,7 @@ import com.magichandy.mobile.core.score.LayeredScore
 import com.magichandy.mobile.core.score.SemanticScore
 import com.magichandy.mobile.core.score.TempoScore
 import com.magichandy.mobile.core.score.VibrationEnvelope
+import com.magichandy.mobile.core.score.VibrationMode
 import kotlin.time.Duration
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -143,10 +144,14 @@ internal suspend fun decide(
                 )
                 .withinBudget(tokens) ?: ordinary
         else ordinary
-    val motion = facts.purpose == "plan" && context.mode != MotionMode.Tempo
+    val boundedPlan = facts.purpose == "plan"
     val repair =
-        motion && context.running && context.local && context.level != CapabilityLevel.Advanced
-    var attempt = request.copy(continuousPlan = motion)
+        boundedPlan &&
+            context.mode != MotionMode.Tempo &&
+            context.running &&
+            context.local &&
+            context.level != CapabilityLevel.Advanced
+    var attempt = request.copy(continuousPlan = boundedPlan)
     repeat(2) { index ->
         currentCoroutineContext().ensureActive()
         val result =
@@ -200,9 +205,15 @@ private fun parsePlan(
     val reply = raw.withoutNullFields().jsonObject
     val score = editedScore(reply, context)
     val vibration = reply.vibration()
-    if (!context.running && facts.purpose == "plan" && context.vibrator == "/vibrator-only") {
-        if (context.level == CapabilityLevel.Advanced) requireNotNull(vibration)
-        if (vibration != null) require(vibration.canStartSolo)
+    if (!context.running && facts.purpose != "talk" && context.vibrator == "/vibrator-only") {
+        if (facts.purpose == "plan" && context.level == CapabilityLevel.Advanced)
+            requireNotNull(vibration)
+        if (
+            vibration != null &&
+                (facts.purpose == "plan" ||
+                    vibration.mode !in setOf(VibrationMode.Off, VibrationMode.Follow))
+        )
+            require(vibration.canStartSolo)
     }
     require(score == null || score.speed in context.minimum..context.maximum)
     val speech = reply.word("reply").orEmpty().trim()
@@ -225,7 +236,7 @@ private fun parsePlan(
 
 private fun editedScore(reply: JsonObject, context: TurnContext): SemanticScore? {
     val raw = reply["edits"] ?: return null
-    val hint =
+    val fallbackHint =
         when (context.base) {
             is GestureScore ->
                 "Correct the motion only. Keep at least 10 points of travel, fit focus width inside the range and use rebounds only with positive focus mix."
@@ -238,11 +249,28 @@ private fun editedScore(reply: JsonObject, context: TurnContext): SemanticScore?
         return when (val current = context.base) {
             is LayeredScore -> current.edited(edits)
             is GestureScore ->
-                current.edited(edits).also { require(it.rebounds == 0 || it.mix > 0) }
+                current.edited(edits).also { next ->
+                    if (next.rebounds > 0) {
+                        if (next.mix <= 0)
+                            throw InvalidEdits(
+                                "Correct the motion only. Positive rebounds need positive focus mix (1..100), or omit rebounds for full strokes."
+                            )
+                        if (!next.reboundsAffectTravel())
+                            throw InvalidEdits(
+                                "Correct the motion only. The proposed rebounds vanish at the 10-point travel floor. Use a wider focus width or higher retained_width_percent, or omit rebounds."
+                            )
+                    }
+                }
         }
-    } catch (_: IllegalArgumentException) {
+    } catch (e: InvalidEdits) {
+        throw e
+    } catch (e: IllegalArgumentException) {
+        val hint =
+            if (e.message?.startsWith("Geometry conflict:") == true)
+                "Correct the motion only. The named geometry already sets stroke width and range/center layers. Omit conflicting stroke_width, layers or remove_layers fields, or omit geometry for custom edits."
+            else fallbackHint
         throw InvalidEdits(hint)
     } catch (_: NoSuchElementException) {
-        throw InvalidEdits(hint)
+        throw InvalidEdits(fallbackHint)
     }
 }

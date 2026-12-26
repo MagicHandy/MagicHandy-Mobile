@@ -12,7 +12,9 @@ public data class ModelRequest(
     public val outputAllowance: Int = 0,
     /** Previously committed dialogue trimmed during provider budget admission. */
     public val historyMessagesDropped: Int = 0,
-    /** Only a continuous motion decision, excluding dialogue, check-ins and native tempo. */
+    /**
+     * Autonomous motion decision (continuous or native tempo), excluding dialogue and check-ins.
+     */
     public val continuousPlan: Boolean = false,
 )
 

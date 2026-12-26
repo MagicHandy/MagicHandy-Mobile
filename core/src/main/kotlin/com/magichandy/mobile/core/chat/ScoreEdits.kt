@@ -172,7 +172,66 @@ internal fun LayeredScore.edited(edits: JsonObject): LayeredScore {
             }
         }
     values["layers"] = JsonArray(axes.values.map { it.toJson() })
-    return JsonObject(values).layeredScore()
+    return JsonObject(values).layeredScore().also { result ->
+        if (geometry != null) validateGeometry(result, geometry)
+    }
+}
+
+private fun validateGeometry(score: LayeredScore, geometry: String) {
+    val width = score.high - score.low
+    val ceiling = if (score.ceiling == 0) width else score.ceiling
+    fun axis(kind: LayerAxis) = score.layers.firstOrNull { it.axis == kind }
+    fun still(kind: LayerAxis) = (axis(kind)?.amount ?: 0) == 0
+    fun fullAlternate(kind: LayerAxis) =
+        axis(kind)?.let { it.amount == 100 && it.shape == LayerShape.Alternate } == true
+    val valid =
+        when (geometry) {
+            "full_band" ->
+                score.floor == width &&
+                    ceiling == width &&
+                    score.layers.all { it.axis == LayerAxis.Pace || it.amount == 0 }
+            "full_slider" ->
+                score.low == 0 &&
+                    score.high == 100 &&
+                    score.floor == width &&
+                    ceiling == width &&
+                    score.layers.all { it.axis == LayerAxis.Pace || it.amount == 0 }
+            "alternate_ends" ->
+                score.floor <= ceiling &&
+                    ceiling <= width / 2 &&
+                    fullAlternate(LayerAxis.Center) &&
+                    still(LayerAxis.Range)
+            "full_and_tip",
+            "full_and_base",
+            "full_slider_and_tip",
+            "full_slider_and_base",
+            "full_band_and_tip",
+            "full_band_and_base" -> {
+                val anchor = if (geometry.endsWith("tip")) 100 else 0
+                val slider =
+                    !geometry.startsWith("full_slider") || (score.low == 0 && score.high == 100)
+                slider &&
+                    score.anchor == anchor &&
+                    ceiling == width &&
+                    score.floor < ceiling &&
+                    fullAlternate(LayerAxis.Range) &&
+                    still(LayerAxis.Center)
+            }
+            "tip_anchor",
+            "base_anchor",
+            "centered" -> {
+                val anchor =
+                    when (geometry) {
+                        "tip_anchor" -> 100
+                        "base_anchor" -> 0
+                        else -> 50
+                    }
+                score.anchor == anchor && still(LayerAxis.Center)
+            }
+            "wander" -> true
+            else -> false
+        }
+    require(valid) { "Geometry conflict: $geometry" }
 }
 
 private fun updateLayer(axes: MutableMap<String, FlowLayer>, axis: String, edit: JsonObject) {
