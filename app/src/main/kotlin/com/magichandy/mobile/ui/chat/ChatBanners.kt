@@ -47,7 +47,9 @@ fun ChatBanners(
                         title = stringResource(R.string.banner_held_title),
                         body =
                             state.autopilot.retryIn?.let {
-                                stringResource(R.string.auto_plan_retry, it.inWholeSeconds)
+                                val seconds =
+                                    ((it.inWholeMilliseconds + 999L) / 1000L).coerceAtLeast(1L)
+                                stringResource(R.string.auto_plan_retry, seconds)
                             }
                                 ?: stringResource(
                                     if (

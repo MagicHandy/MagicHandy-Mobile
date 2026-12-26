@@ -37,6 +37,7 @@ class AutoLevel(gainDb: Float = 0f, private val adapts: Boolean = true) {
     private var applied = decibelsToGain(gainDb)
     private var heardSeconds = 0f
     private var quietSeconds = 0f
+    private var lastInputClipped = false
 
     /**
      * Applies the gain to [window] in place and returns the gain it applied, in dB. The gain ramps
@@ -47,6 +48,7 @@ class AutoLevel(gainDb: Float = 0f, private val adapts: Boolean = true) {
     fun apply(window: FloatArray): Float {
         var peak = 0f
         for (sample in window) peak = maxOf(peak, abs(sample))
+        lastInputClipped = peak >= CLIP_PEAK
         val limited = peak > 0f && peak * decibelsToGain(gainDb) > LIMIT
         val windowDb = if (limited) gainToDecibels(LIMIT / peak) else gainDb
         if (limited && adapts) gainDb = windowDb
@@ -77,6 +79,10 @@ class AutoLevel(gainDb: Float = 0f, private val adapts: Boolean = true) {
         if (heardSeconds <= STARTUP_SECONDS) return
         val settling = heardSeconds <= STARTUP_SECONDS + SETTLE_SECONDS
         val noise = noiseDb
+        if (lastInputClipped && !isSpeech) {
+            passQuiet(seconds)
+            return
+        }
         noiseDb =
             when {
                 // The floor comes only from windows without speech, so talking at once can't
@@ -131,6 +137,7 @@ class AutoLevel(gainDb: Float = 0f, private val adapts: Boolean = true) {
 
         /** Peaks are held below this, about −1 dBFS. */
         private const val LIMIT = 0.9f
+        private const val CLIP_PEAK = 0.99f
         private const val DIGITAL_SILENCE_DB = -90f
         private const val STARTUP_SECONDS = 0.2f
         private const val NOISE_FALL_DB_PER_SECOND = 10f

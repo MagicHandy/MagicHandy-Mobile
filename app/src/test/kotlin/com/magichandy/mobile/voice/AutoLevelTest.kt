@@ -181,6 +181,20 @@ internal class AutoLevelTest {
         assertArrayEquals(shortArrayOf(0, 16_384, -32_768, 32_767, -32_768), pcm)
     }
 
+    @Test
+    fun `clipped microphone bursts are never learned as the room noise floor`() {
+        val level = AutoLevel()
+        feed(level, seconds = 1.5f, db = -75f, isSpeech = false)
+        val before = level.noiseDb!!
+        repeat(20) {
+            val clipped = FloatArray(WINDOW) { 1.0f }
+            val inputDb = levelDb(clipped)
+            level.apply(clipped)
+            level.update(inputDb, isSpeech = false, seconds = WINDOW_SECONDS)
+        }
+        assertEquals(before, level.noiseDb!!, 0.01f)
+    }
+
     /** Feeds [seconds] of a tone at [db] through [level], as the segmenter does. */
     private fun feed(level: AutoLevel, seconds: Float, db: Float, isSpeech: Boolean) {
         repeat((seconds / WINDOW_SECONDS).toInt()) {

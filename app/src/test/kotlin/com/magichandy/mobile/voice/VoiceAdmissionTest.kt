@@ -469,4 +469,28 @@ internal class VoiceAdmissionTest {
         turns.heard("fresh", idle)
         assertEquals(listOf("first", "fresh"), sent)
     }
+
+    @Test
+    fun anImmediateFailedSendDoesNotStrandSubsequentSpeechInGraceWindow() = runTest {
+        val real = core()
+        val sent = mutableListOf<String>()
+        val recorder =
+            object : MagicHandyCore by real {
+                override fun dispatch(intent: UserIntent) {
+                    if (intent is UserIntent.SendVoiceMessage) sent += intent.text
+                }
+            }
+        val turns = VoiceTurns(recorder, real.currentStopEpoch, {}, {})
+        val state = real.state.value
+        val idle = state.copy(chat = state.chat.copy(reply = ReplyState.Idle, sendBlockedBy = null))
+        turns.heard("first", idle)
+        // Fails directly to Interrupted without ever transitioning through Streaming.
+        turns.observe(
+            idle.copy(
+                chat = idle.chat.copy(reply = ReplyState.Interrupted(InterruptCause.ConnectionLost))
+            )
+        )
+        turns.heard("second", idle)
+        assertEquals(listOf("first", "second"), sent)
+    }
 }

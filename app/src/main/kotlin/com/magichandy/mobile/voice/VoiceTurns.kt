@@ -75,15 +75,16 @@ internal class VoiceTurns(
     fun observe(now: AppState) {
         if (core.currentStopEpoch != epoch) return
         val reply = now.chat.reply
-        if (reply is ReplyState.Streaming) {
+        val failedSend = reply is ReplyState.Interrupted && reply !== interruptedAtSend
+        if (reply is ReplyState.Streaming || failedSend) {
             sentAt = null
             interruptedAtSend = null
         }
         if (waiting.isNotEmpty()) {
             when {
-                now.chat.chatId != waitingChat ||
-                    reply is ReplyState.Interrupted && reply !== interruptedAtSend -> {
+                now.chat.chatId != waitingChat || failedSend -> {
                     waiting.clear()
+                    waitingChat = null
                     setListening { it.copy(isWaiting = false) }
                 }
                 !isReplyBusy(now) -> flushWaiting(now)

@@ -99,9 +99,12 @@ internal fun AutopilotCard(
             )
         }
         autopilot.retryIn?.let {
+            val seconds = ((it.inWholeMilliseconds + 999L) / 1000L).coerceAtLeast(1L)
             Text(
-                stringResource(R.string.auto_plan_retry, it.inWholeSeconds),
+                stringResource(R.string.auto_plan_retry, seconds),
                 style = MagicHandyTheme.type.small,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(top = MagicHandyTheme.dimens.xs),
             )
         }
         autopilot.finishTarget?.let { target ->
