@@ -10,9 +10,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.magichandy.mobile.R
 import com.magichandy.mobile.core.api.AppState
+import com.magichandy.mobile.core.api.CapabilityLevel
 import com.magichandy.mobile.core.api.ChangeFrequency
 import com.magichandy.mobile.core.api.CheckIns
 import com.magichandy.mobile.core.api.ConnectionId
+import com.magichandy.mobile.core.api.MotionMode
 import com.magichandy.mobile.core.api.MotionStyle
 import com.magichandy.mobile.core.api.UserIntent
 import com.magichandy.mobile.core.api.hasHoldPlanner
@@ -79,7 +81,18 @@ internal fun AutopilotPage(state: AppState, nav: AppNavigator, onIntent: (UserIn
             },
             isFirst = true,
         )
-        Hint(stringResource(R.string.autopilot_frequency_hint))
+        val selected = state.models.plannerConnection ?: state.models.chatConnection
+        val advanced =
+            state.settings.motionMode != MotionMode.Tempo &&
+                state.models.connections.any {
+                    it.id == selected && it.capability == CapabilityLevel.Advanced
+                }
+        Hint(
+            stringResource(
+                if (advanced) R.string.auto_frequency_advanced
+                else R.string.autopilot_frequency_hint
+            )
+        )
     }
     Block(isFirst = false) {
         Text(stringResource(R.string.autopilot_check_ins), style = MagicHandyTheme.type.body)
