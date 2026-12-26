@@ -11,13 +11,16 @@ import com.magichandy.mobile.core.api.hasHoldPlanner
 import com.magichandy.mobile.core.autopilot.edgePlan
 import com.magichandy.mobile.core.autopilot.holdAdjustment
 import com.magichandy.mobile.core.motion.MotionEngine
+import com.magichandy.mobile.core.motion.ScoreRequest
 import com.magichandy.mobile.core.motion.WorkKind
 import com.magichandy.mobile.core.ports.Epoch
 import com.magichandy.mobile.core.ports.HoldAdjustment
 import com.magichandy.mobile.core.ports.PlanningProvider
 import com.magichandy.mobile.core.ports.current
 import com.magichandy.mobile.core.score.LayeredScore
+import com.magichandy.mobile.core.score.SemanticScore
 import com.magichandy.mobile.core.score.TempoScore
+import com.magichandy.mobile.core.score.VibrationEnvelope
 import com.magichandy.mobile.core.score.atSpeed
 import com.magichandy.mobile.core.score.holding
 import java.io.IOException
@@ -37,14 +40,24 @@ internal class EdgeControl(
     private val ui: MutableStateFlow<AppState>,
 ) {
     val feedback = EdgeFeedback(d, engine, ui)
+
+    private data class PendingRestore(
+        val epoch: Epoch,
+        val score: ScoreRequest?,
+        val saved: Pair<SemanticScore, VibrationEnvelope?>,
+    )
+
     private var returnJob: Job? = null
     private var nudgeJob: Job? = null
+    private var interrupted: Pair<SemanticScore, VibrationEnvelope?>? = null
+    private var restoring: PendingRestore? = null
 
     fun suspendReturn() {
         returnJob?.cancel()
         returnJob = null
         nudgeJob?.cancel()
         nudgeJob = null
+        if (!engine.state.value.edgeRequested) interrupted = null
     }
 
     fun set(
@@ -52,6 +65,8 @@ internal class EdgeControl(
         on: Boolean,
         automatic: Boolean,
         source: MotionSource = MotionSource.You,
+        interruptedScore: SemanticScore? = null,
+        interruptedVibration: VibrationEnvelope? = null,
         changed: () -> Unit,
     ) {
         suspendReturn()
@@ -60,8 +75,19 @@ internal class EdgeControl(
         val model = roles.models[roles.planner ?: roles.chat]
         val bounds = ui.value.run.limits
         val native = before.tempo
+        val brief =
+            if (!on || before.edgeRequested) null
+            else if (interruptedScore != null) interruptedScore to interruptedVibration
+            else restoring?.takeIf { it.epoch == epoch && it.score == before.score }?.saved
+        if (brief != null) interrupted = brief
+        val restored =
+            if (!on && before.edgeRequested) interrupted.also { interrupted = null } else null
         val previous =
-            if (native == null) before.score?.score?.speed ?: ui.value.run.commandedPace?.value ?: 0
+            if (native == null)
+                brief?.first?.speed
+                    ?: before.score?.score?.speed
+                    ?: ui.value.run.commandedPace?.value
+                    ?: 0
             else
                 native.plan
                     .level((d.clock.elapsed() - native.since).inWholeMilliseconds)
@@ -70,7 +96,14 @@ internal class EdgeControl(
         val through = ui.value.chat.entries.lastOrNull()?.id
         val note = if (source == MotionSource.You) feedback.pending(epoch, chat) else null
         val allowed = ui.value.run.limits.topSpeed.value
-        val entry = note?.pace?.takeIf { it > 0 }?.coerceAtMost(minOf(previous, allowed))
+        // A brief dip can already be slower than the hold pace its interrupted score would get.
+        val dip =
+            before.score?.score?.speed?.takeIf {
+                native == null && brief != null && it < previous
+            }
+        val entry =
+            note?.pace?.takeIf { it > 0 }?.coerceAtMost(minOf(dip ?: previous, allowed))
+                ?: dip?.let { (minOf(it, allowed) * 0.4).roundToInt().coerceAtLeast(1) }
         engine.holds.setEdge(
             epoch,
             on,
@@ -78,6 +111,31 @@ internal class EdgeControl(
             source,
             entry,
         )
+        val returning = engine.state.value
+        if (!on && restored != null && returning.epoch == epoch && !returning.edgeRequested) {
+            val pending = PendingRestore(epoch, returning.score, restored)
+            restoring = pending
+            engine.launchWork(epoch, WorkKind.Planner, d.dispatchers.session) {
+                try {
+                    devices.playback.applyScore(
+                        epoch,
+                        restored.first,
+                        MotionSource.Autopilot,
+                        false,
+                        restored.second,
+                    ) {
+                        engine.state.value.let {
+                            it.edgeRevision == returning.edgeRevision &&
+                                !it.edgeRequested &&
+                                it.score == returning.score &&
+                                it.pausedPosition == null
+                        }
+                    }
+                } finally {
+                    if (restoring === pending) restoring = null
+                }
+            }
+        }
         val revision = engine.state.value.edgeRevision
         if (
             on &&
@@ -172,8 +230,10 @@ internal class EdgeControl(
                             MotionSource.Autopilot,
                         )
                 } else {
+                    val brief = interrupted.also { interrupted = null }
                     val saved =
-                        before.score?.score
+                        brief?.first
+                            ?: before.score?.score
                             ?: LayeredScore(
                                 low = 0,
                                 high = 100,
@@ -190,7 +250,8 @@ internal class EdgeControl(
                             score,
                             MotionSource.Autopilot,
                             false,
-                            ::current,
+                            brief?.second,
+                            admitted = ::current,
                         )
                     )
                         return@launchWork

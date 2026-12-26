@@ -204,4 +204,45 @@ internal class ResponsesProviderTest {
         job.cancelAndJoin()
         assertTrue(http.cancelled)
     }
+
+    @Test
+    fun `continuous plans bound decoded bytes and whitespace across events only`() = runTest {
+        suspend fun send(vararg pieces: String, plan: Boolean = true): TextResult {
+            val stream =
+                pieces.joinToString("") {
+                    val quoted = kotlinx.serialization.json.JsonPrimitive(it)
+                    """data: {"type":"response.output_text.delta","delta":$quoted}""" + "\n\n"
+                } +
+                    """data: {"type":"response.completed","response":{"status":"completed"}}""" +
+                    "\n\n"
+            val http = MemoryHttp { it.reply(stream, "text/event-stream") }
+            return ResponsesProvider(http, { Secret("synthetic") })
+                .plan(
+                    ModelRequest(
+                        messages,
+                        Json.parseToJsonElement("{}").jsonObject,
+                        continuousPlan = plan,
+                    )
+                )
+        }
+        val full = "é".repeat(4096)
+        assertEquals(TextResult.Completed(full), send(full))
+        assertEquals(TextResult.Interrupted, send(full, "!"))
+        val gap = " \t\r\n".repeat(32)
+        assertEquals(TextResult.Completed(gap + gap + "x"), send(gap, gap, "x"))
+        assertEquals(TextResult.Interrupted, send(gap, gap, "\n"))
+        assertTrue(send(full, gap, gap, " ", plan = false) is TextResult.Completed)
+    }
+
+    @Test
+    fun `continuous planning deadline cancels a stalled exchange`() = runTest {
+        val http = MemoryHttp { null }
+        val plan =
+            ModelRequest(messages, Json.parseToJsonElement("{}").jsonObject, continuousPlan = true)
+        assertEquals(
+            TextResult.Interrupted,
+            ResponsesProvider(http, { Secret("synthetic") }).plan(plan),
+        )
+        assertTrue(http.cancelled)
+    }
 }

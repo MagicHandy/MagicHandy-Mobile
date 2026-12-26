@@ -46,6 +46,17 @@ internal class WireTiming(
         while (start < fitted.lastIndex) {
             var end = start + 1
             while (end < fitted.lastIndex && fitted[end].timeMillis !in mandatory) end++
+            // Desktop v1.2, sampling_timing.go. The artificial probe cannot be sent after
+            // this mandatory tail. Defer the entire final leg, including its fidelity check.
+            if (
+                end == fitted.lastIndex &&
+                    fitted[end].timeMillis !in mandatory &&
+                    fitted[start].timeMillis >= requiredThrough &&
+                    fitted[start].timeMillis in mandatory
+            ) {
+                fitted.subList(start + 1, fitted.size).clear()
+                break
+            }
             end = makeRoom(fitted, start, end)
             align(fitted, start, end)
             start = end
@@ -142,18 +153,6 @@ internal class WireTiming(
 
     private fun makeRoom(points: MutableList<CurvePoint>, start: Int, last: Int): Int {
         var end = last
-        // The last lookahead probe is artificial. Rounding it just beyond a real reversal can
-        // demand an impossible one-percent step. That future leg will be fitted next time.
-        if (
-            end == points.lastIndex &&
-                points[end].timeMillis !in mandatory &&
-                points[start].timeMillis >= requiredThrough &&
-                minimum(points[start], points[end]) >
-                    points[end].timeMillis - points[start].timeMillis
-        ) {
-            points.subList(start + 1, end + 1).clear()
-            return start
-        }
         while (
             (start + 1..end).sumOf { minimum(points[it - 1], points[it]) } >
                 points[end].timeMillis - points[start].timeMillis

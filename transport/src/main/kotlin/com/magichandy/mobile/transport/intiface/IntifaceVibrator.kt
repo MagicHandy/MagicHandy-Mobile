@@ -4,6 +4,7 @@ package com.magichandy.mobile.transport.intiface
 
 import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.DeviceOutput
+import com.magichandy.mobile.core.api.MotionFaultKind
 import com.magichandy.mobile.core.api.Percent
 import com.magichandy.mobile.core.api.UnconfirmedCause
 import com.magichandy.mobile.core.ports.BridgeSelectionRequired
@@ -17,10 +18,9 @@ import com.magichandy.mobile.core.ports.SavedDevice
 import com.magichandy.mobile.core.ports.StopEvidence
 import com.magichandy.mobile.core.ports.TimedDevice
 import com.magichandy.mobile.core.ports.WriteResult
+import com.magichandy.mobile.core.score.quantizeVibration
 import java.io.IOException
-import kotlin.math.abs
 import kotlin.math.exp
-import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -38,6 +38,12 @@ private constructor(
 ) : TimedDevice {
     private val target = lease.feature
     private val bridge = lease.socket
+    override val linkFault: MotionFaultKind?
+        get() = lease.loss
+
+    override val vibrationSteps: Int = target.motors.maxOf { it.steps }
+    override val coarseVibrationSteps: Int = target.motors.minOf { it.steps }
+
     override val stopTimeout: kotlin.time.Duration = 2.seconds
     override val interval: kotlin.time.Duration = maxOf(100, target.gap).milliseconds
     private val readout = kotlinx.coroutines.flow.MutableStateFlow<DeviceOutput?>(null)
@@ -187,10 +193,5 @@ private constructor(
     }
 }
 
-internal fun quantize(level: Double, steps: Int, last: Int, cap: Double): Int {
-    if (level <= 0 || steps <= 0) return 0
-    val target = level.coerceIn(0.0, 1.0) * steps
-    val nearest = if (last < 0 || abs(target - last) > 0.75) target.roundToInt() else last
-    val top = floor(cap.coerceIn(0.0, 1.0) * steps + 1e-9).toInt()
-    return nearest.coerceIn(minOf(1, top), top)
-}
+internal fun quantize(level: Double, steps: Int, last: Int, cap: Double): Int =
+    quantizeVibration(level, steps, last, cap)

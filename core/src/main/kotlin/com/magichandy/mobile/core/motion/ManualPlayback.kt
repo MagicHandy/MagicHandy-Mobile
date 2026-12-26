@@ -3,6 +3,7 @@ package com.magichandy.mobile.core.motion
 
 import com.magichandy.mobile.core.CoreDependencies
 import com.magichandy.mobile.core.api.ConnectionKind
+import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.HoldPhase
 import com.magichandy.mobile.core.api.Limits
 import com.magichandy.mobile.core.api.MotionFaultKind
@@ -112,7 +113,12 @@ internal class ManualPlayback(private val d: CoreDependencies, private val engin
         var previousTarget: ManualTarget? = null
         var acceptedTail = Duration.ZERO
         var origin = d.clock.elapsed()
-        val cloud = !test && owners.singleOrNull()?.device?.connection == ConnectionKind.HandyCloud
+        // Timed vibration consumes the same admitted frames. Size the lead for the
+        // buffered Cloud owner, but only a solo stream can ever attempt recovery.
+        val cloud =
+            !test &&
+                buffered.singleOrNull()?.device?.connection == ConnectionKind.HandyCloud &&
+                owners.all { it === buffered.single() || it.device.family == DeviceFamily.Vibrator }
         val recovery =
             owners
                 .singleOrNull()
@@ -240,6 +246,7 @@ internal class ManualPlayback(private val d: CoreDependencies, private val engin
                 batch,
                 origin,
                 if (previous == null) null else (acceptedTail - arrived).inWholeMilliseconds,
+                timeline.matchedPace(selected.score),
             )
             timed.append(batch, origin)
             if (selected.hold?.phase != HoldPhase.Unavailable) handoff.accepted(batch, origin)

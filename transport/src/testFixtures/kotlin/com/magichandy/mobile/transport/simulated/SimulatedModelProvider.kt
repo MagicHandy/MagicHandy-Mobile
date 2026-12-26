@@ -46,9 +46,18 @@ private constructor(
         val fields = (schema["properties"] as? JsonObject).orEmpty()
         return TextResult.Completed(
             buildJsonObject {
+                if ("basis" in fields) put("basis", "Maintain the current pace.")
+                if ("vibration" in fields)
+                    putJsonObject("vibration") {
+                        put("mode", "follow")
+                        put("min_percent", 0)
+                        put("max_percent", 0)
+                        put("period_seconds", 0)
+                    }
                 if ("intent" in fields) put("intent", "check in")
                 if ("next" in fields) put("next", "normal")
                 if ("next_check_seconds" in fields) put("next_check_seconds", 45)
+                if ("return_after_seconds" in fields) put("return_after_seconds", 0)
                 if ("edits" in fields) putJsonObject("edits") {}
                 if ("reply" in fields) put("reply", prefix + "How is the pace?")
             }

@@ -10,6 +10,7 @@ import com.magichandy.mobile.core.api.Personality
 import com.magichandy.mobile.core.api.ReactionStyle
 import com.magichandy.mobile.core.api.ReplyLength
 import com.magichandy.mobile.core.fixtures.fixtureJson
+import com.magichandy.mobile.core.fixtures.withFreshLayeredDefaults
 import com.magichandy.mobile.core.ports.TextMessage
 import com.magichandy.mobile.core.ports.TextRole
 import com.magichandy.mobile.core.ports.builtInPersona
@@ -116,7 +117,7 @@ internal class PersonaPromptTest {
                     }
                 else raw
             assertContentEquals(
-                text.encodeToByteArray(),
+                (if (speech) text else text.withFreshLayeredDefaults()).encodeToByteArray(),
                 message.text.encodeToByteArray(),
                 "message $index",
             )

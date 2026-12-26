@@ -1,5 +1,16 @@
 # Parity with the desktop app
 
+The [December 25 review](docs/reviews/2026-12-25-desktop-port-review.md) extends the Android port through desktop v1.4.0 (`30ec7bcf`), and the subsequent v1.5.0 integration incorporates applicable desktop PR #397 (`0f7dbae9`, ADRs 0082 and 0083) changes: brief 2–15 s self-returning Autopilot changes (`return_after_seconds`), 2 s minimum Advanced timing, centered 14% pace variation bounded by top speed, general directional phrase fitting (`sameStrokeShare`), per-stroke Cloud sparse tolerance, `StrokePaces` and full-buildup guidance, and phrase-age preservation on eased directional accents. Desktop-only browser/SSE lease continuity (ADR 0080), linked `continue_healthy`/vibrator auto-rejoin (ADR 0081 — Android keeps whole-run Stop per §3.1), and per-turn rounding (`roundFittedTurns`, deferred alongside v1.1 `fitRoundedLegs` to preserve the alpha.89 wire atlas) remain excluded. See the [playback rules](docs/mobile-system-design.md#34-cloud-refill-and-motion-evidence) for the Android-specific decisions.
+
+| Desktop reference | Android implementation | Verification |
+|---|---|---|
+| `internal/motion/sampling_timing.go` and linked playback fixes | `WireTiming`, `ManualPlayback`, `TimedPlayback` and Intiface leases | Five-minute problem seeds, 210 atlas cases, delayed linked refills and bridge loss |
+| `internal/motion/vibration_phrase.go` and ADR 0078 | `VibrationEnvelope`, `VibrationLane`, `VibrationFacts` and `VibratorProposal` | Phase, rest, accent, zero output, motor limits and solo admission |
+| `internal/chat/hosted_layered_schema.go` and `autopilot_motion_facts.go` | `PlanningSchema`, `ScoreEdits`, `PaceHistory`, `Timing` and `Planner` | Five-language contract tests, matched fit, correction and interval tests |
+| `internal/llm/openai_responses.go` | `ResponsesProvider` | Decoded byte limits, split whitespace and cancellation with an in-memory peer |
+
+The original fixture payloads and contract bank remain immutable. The comparisons apply just the two fresh Layered default changes to the old snapshots. Runtime schema additions are budgeted before history admission.
+
 The December 3, 2026 port adds the alpha.91–94 changes from desktop commit `d8b484be` for Cloud refill timing and faults, saved-message lookup, Edge handoffs, commanded-position display and opt-in Autopilot controls. The portable sampling goldens still use the earlier reference below. [Port scope and evidence](docs/reviews/2026-12-03-desktop-port-plan.md) · [Android behavior](docs/mobile-system-design.md#34-cloud-refill-and-motion-evidence)
 
 The reference is MagicHandy alpha.89, `1b80d72ee4b90a5ab80a9bb3fe373b1640388f80`. The refresh reviewed the six commits following `9a4c36cf`. The runtime changes are in `ccad3b72` and `5ca82261`. The remaining four commits merge the upstream changes and prepare the Windows release.

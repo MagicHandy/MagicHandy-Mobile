@@ -26,6 +26,8 @@ import java.util.Date
 private fun reason(fault: MotionFault) =
     stringResource(
         when (fault.kind) {
+            MotionFaultKind.IntifaceDeviceRemoved -> R.string.fault_intiface_removed
+            MotionFaultKind.IntifaceSessionFailed -> R.string.fault_intiface_session
             MotionFaultKind.Starved -> R.string.fault_starved
             MotionFaultKind.DevicePaused -> R.string.fault_paused
             MotionFaultKind.DeviceStopped -> R.string.fault_stopped
@@ -36,7 +38,10 @@ private fun reason(fault: MotionFault) =
     )
 
 @Composable
-internal fun FaultNotice(fault: MotionFault, onDetails: () -> Unit) {
+internal fun FaultNotice(fault: MotionFault, onDetails: () -> Unit, onDevices: () -> Unit) {
+    val bridge =
+        fault.kind == MotionFaultKind.IntifaceDeviceRemoved ||
+            fault.kind == MotionFaultKind.IntifaceSessionFailed
     val route =
         fault.routes
             .singleOrNull()
@@ -53,8 +58,10 @@ internal fun FaultNotice(fault: MotionFault, onDetails: () -> Unit) {
                 }
             ),
         body = reason(fault),
-        actionLabel = stringResource(R.string.fault_details, route + Words.clockTime(fault.at)),
-        onAction = onDetails,
+        actionLabel =
+            if (bridge) stringResource(R.string.banner_open_devices)
+            else stringResource(R.string.fault_details, route + Words.clockTime(fault.at)),
+        onAction = if (bridge) onDevices else onDetails,
         hasIcon = true,
     )
 }

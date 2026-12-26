@@ -60,7 +60,7 @@ internal class AutopilotTest {
                         preview: (String) -> Unit,
                     ) =
                         TextResult.Completed(
-                            """{"action":"update","edits":[{"geometry":"full_slider"},{"controls":{"speed_percent":35}}],"reply":"Changed."}"""
+                            """{"action":"update","edits":{"geometry":"full_slider","controls":{"speed_percent":35}},"stay_unchanged":false,"reply":"Changed."}"""
                         )
                 }
             val f = DebugFixture(this) { it.copy(provider = { peer }) }

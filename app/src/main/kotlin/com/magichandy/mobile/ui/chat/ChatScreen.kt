@@ -80,7 +80,7 @@ fun ChatScreen(
 ) {
     Column(modifier.fillMaxSize()) {
         if (!isTyping) ChatHeader(state, onOpenChats, onOpenLive.takeIf { state.chatHold != null })
-        state.motionFault?.let { FaultNotice(it, onOpenFault) }
+        state.motionFault?.let { FaultNotice(it, onOpenFault, onOpenDevices) }
         ChatBanners(
             state = state,
             onIntent = onIntent,

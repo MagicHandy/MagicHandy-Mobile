@@ -16,6 +16,7 @@ import com.magichandy.mobile.core.score.GestureScore
 import com.magichandy.mobile.core.score.LayeredScore
 import com.magichandy.mobile.core.score.SemanticScore
 import com.magichandy.mobile.core.score.TempoScore
+import com.magichandy.mobile.core.score.newLayeredScore
 import java.util.Locale
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -50,6 +51,7 @@ internal data class TurnContext(
     val envelope: JsonObject? = null,
     val local: Boolean = false,
     val vibrator: String = "",
+    val vibrationFacts: JsonObject? = null,
     val tempo: TempoScore? = null,
     val previousTempo: TempoScore? = null,
     val airAllowed: Boolean = false,
@@ -67,7 +69,7 @@ internal data class TurnContext(
                     )
             else ->
                 current as? LayeredScore
-                    ?: LayeredScore(
+                    ?: newLayeredScore(
                         speed = 25.coerceIn(minimum, maximum.coerceAtLeast(minimum)),
                         seed = freshSeed(),
                     )
@@ -94,6 +96,13 @@ internal fun AppLanguage.tag(): String =
     }
 
 internal object ChatContract {
+    private const val compactPlanTask =
+        "\n\nPlan the next stretch within saved_limits. Honor the latest user requests. " +
+            "If they asked to keep motion unchanged, use empty edits and preserve even speed and seed " +
+            "until they request a change. Respect lasting preferences and the timing of temporary requests. " +
+            "Use current_score and observations to develop any unconstrained reach, location or pace. " +
+            "For variety, change the pattern itself. Keep the reply brief and accurate."
+
     private val bank by lazy {
         requireNotNull(javaClass.getResourceAsStream("/chat/contracts.json")).bufferedReader().use {
             Json.parseToJsonElement(it.readText()).jsonObject
@@ -113,7 +122,15 @@ internal object ChatContract {
         val templates = bank.getValue("templates").jsonObject
         val full = templates.getValue(key).jsonObject
         val id = full.getValue(if (c.local) "domain" else "schema").jsonPrimitive.int
-        val spec = schemas.get(id, c.minimum, c.maximum, timingFloor)
+        val options = PlanningSchema.forTurn(c, purpose)
+        val spec =
+            schemas.get(
+                id,
+                c.minimum,
+                c.maximum,
+                if (options.advancedPlan) 4 else timingFloor,
+                options,
+            )
         val speaks = purpose != "plan" && purpose != "plan-local"
         val output =
             when {
@@ -123,7 +140,8 @@ internal object ChatContract {
             }
         val budget = PromptBudget(tokens, output, schemaBytes = spec.bytes)
         fun wording(text: String): String =
-            if (speaks) PersonaPrompt.compose(text, c.language.tag(), c.persona) else text
+            (if (speaks) PersonaPrompt.compose(text, c.language.tag(), c.persona) else text) +
+                options.guidance()
         var template = full
         var developer = wording(render(full, c, c.recentRequests, 0))
         val compact = if (c.local) templates["$key/compact"] as? JsonObject else null
@@ -134,6 +152,23 @@ internal object ChatContract {
                 wording(
                     render(compact, c, recent, (c.recentRequests?.size ?: 0) - (recent?.size ?: 0))
                 )
+        }
+        // Some 16k local Autopilot templates lack a compact variant. Reserve room for
+        // the correction without removing user history, settings or validation rules.
+        val localCompactPlan =
+            c.local && c.level != CapabilityLevel.Advanced && purpose == "plan-local"
+        if (
+            c.local &&
+                (c.autopilot && purpose == null || localCompactPlan) &&
+                compact == null &&
+                developer.utf8Length() + 4096 > budget.limitBytes
+        ) {
+            val rendered = render(full, c, c.recentRequests, 0)
+            val start = rendered.indexOf("\nExamples:\n")
+            val end = rendered.indexOf("\n\n", start + 1)
+            if (start >= 0 && end > start) developer = wording(rendered.removeRange(start, end))
+            if (localCompactPlan)
+                template = JsonObject(full + ("suffix" to JsonPrimitive(compactPlanTask)))
         }
         if (hasHistoryGap)
             developer +=
@@ -217,18 +252,30 @@ internal object ChatContract {
 
     private data class Schema(val schema: JsonObject, val bytes: Int)
 
-    private data class Bounds(val id: Int, val minimum: Int, val maximum: Int, val floor: Int)
+    private data class Bounds(
+        val id: Int,
+        val minimum: Int,
+        val maximum: Int,
+        val floor: Int,
+        val options: PlanningSchema,
+    )
 
     private object schemas {
         private val entries = LinkedHashMap<Bounds, Schema>(16, .75f, true)
 
         @Synchronized
-        fun get(id: Int, minimum: Int, maximum: Int, timingFloor: Int): Schema {
-            val key = Bounds(id, minimum, maximum, timingFloor)
+        fun get(
+            id: Int,
+            minimum: Int,
+            maximum: Int,
+            timingFloor: Int,
+            options: PlanningSchema,
+        ): Schema {
+            val key = Bounds(id, minimum, maximum, timingFloor, options)
             entries[key]?.let {
                 return it
             }
-            val schema = boundedSchema(id, minimum, maximum, timingFloor)
+            val schema = options.apply(boundedSchema(id, minimum, maximum, timingFloor))
             if (entries.size == 32) entries.remove(entries.keys.first())
             return Schema(schema, schema.toString().utf8Length().toInt()).also { entries[key] = it }
         }
@@ -264,6 +311,8 @@ internal object ChatContract {
         return template.getValue("lines").jsonArray.joinToString("\n") {
             val line = lines[it.jsonPrimitive.int].jsonPrimitive.content
             when {
+                line.startsWith("{\"linear_devices\":") && c.vibrationFacts != null ->
+                    c.vibrationFacts.promptJson()
                 line.startsWith("{\"current_score\":") || line.startsWith("{\"autopilot\":") ->
                     snapshot(line, c, requests, omitted)
                 line.startsWith("TEMPO CONTEXT:") ->

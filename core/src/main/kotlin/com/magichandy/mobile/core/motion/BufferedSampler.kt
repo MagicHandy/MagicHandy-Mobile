@@ -10,6 +10,9 @@ internal interface MotionPath {
     fun sampleAt(timeMillis: Long): CurvePoint
 
     fun knotTimes(start: Long, end: Long): Set<Long>
+
+    /** True for a mid-stroke join boundary that may be unpinned if unreachable in 1 ms. */
+    fun isReleasableHandoff(timeMillis: Long): Boolean = false
 }
 
 internal const val precisePositionTolerance = 0.3
@@ -57,30 +60,38 @@ internal class BufferedSampler(
         mandatory: Set<Long>,
         requiredThrough: Long,
     ): List<CurvePoint> {
-        val interval = maxOf(5L, (end - start + 511) / 512)
-        val times = mandatory.toSortedSet()
-        times += start
-        for (at in ((start + interval - 1) / interval * interval) until end step interval) times +=
-            at
         val previous = last
+        // Desktop v1.2, sampling.go: unpin a mid-stroke handoff on the first unsent millisecond
+        // when crossing a whole-percent boundary would demand an impossible 1 ms step.
+        val releaseStart =
+            previous != null &&
+                start == previous.timeMillis + 1 &&
+                start in mandatory &&
+                plan.isReleasableHandoff(start) &&
+                plan.sampleAt(start).position.roundToInt() != previous.position.roundToInt()
+        val pinned = if (releaseStart) mandatory - start else mandatory
+        val interval = maxOf(5L, (end - start + 511) / 512)
+        val times = pinned.toSortedSet()
+        if (!releaseStart) times += start
+        val probeFrom = if (releaseStart) start + 1 else start
+        for (at in
+            ((probeFrom + interval - 1) / interval * interval) until end step interval) times += at
         val reference = listOfNotNull(previous) + times.map(plan::sampleAt)
         fun span(from: Int, to: Int, prior: CurvePoint?, tolerance: Double) =
-            fitSpan(reference.subList(from, to + 1), mandatory, prior, tolerance, requiredThrough)
+            fitSpan(reference.subList(from, to + 1), pinned, prior, tolerance, requiredThrough)
         if (fit == BufferedFit.Precise || plan !is ContinuousPath || !plan.usesWireTiming) {
             return span(0, reference.lastIndex, previous, precisePositionTolerance)
         }
-        val whole = plan.sparsePositionTolerance(reference.first().timeMillis, end)
-        if (whole > precisePositionTolerance) return span(0, reference.lastIndex, previous, whole)
 
-        // A precise joining stroke can share a lookahead with several ordinary reversals.
-        // Split only where the tolerance changes and keep the shared, mandatory endpoint once.
+        // Split only where the per-stroke or transition tolerance changes and keep the shared
+        // mandatory endpoint once (desktop v1.5.0 ADR 0083 sampling_policy.go).
         return buildList {
             var first = 0
             var anchor = 0
-            var tolerance = whole
+            var tolerance = precisePositionTolerance
             for (i in 1..reference.lastIndex) {
                 val at = reference[i].timeMillis
-                if (i != reference.lastIndex && at !in mandatory) continue
+                if (i != reference.lastIndex && at !in pinned) continue
                 val next = plan.sparsePositionTolerance(reference[anchor].timeMillis, at)
                 if (anchor > first && next != tolerance) {
                     addAll(span(first, anchor, lastOrNull() ?: previous, tolerance))

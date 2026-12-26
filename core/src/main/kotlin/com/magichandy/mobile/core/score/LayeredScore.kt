@@ -60,6 +60,7 @@ internal data class LayeredScore(
     val anchor: Int = 50,
     val memory: Int = 10,
     val paceVariation: Int = 12,
+    val paceCentered: Boolean = false,
     val drift: Boolean = true,
     val softness: Int = 0,
     val cadence: Int = 0,
@@ -123,4 +124,35 @@ internal fun SemanticScore.holding(speed: Int): LayeredScore {
         paceVariation = 0,
         layers = emptyList(),
     )
+}
+
+// New chat and Autopilot scores use v1.5 centered pace breathing (ADR 0083). Retain the recorded
+// defaults for previously authored scores, legacy JSON and the alpha.89 parity captures.
+internal fun newLayeredScore(speed: Int, seed: UInt): LayeredScore =
+    LayeredScore(
+        speed = speed,
+        seed = seed,
+        paceVariation = 14,
+        paceCentered = true,
+        layers =
+            listOf(
+                FlowLayer(LayerAxis.Center, 35, 14, 17, LayerShape.Drift),
+                FlowLayer(LayerAxis.Pace, 8, 22, 53, LayerShape.Drift),
+            ),
+    )
+
+internal fun LayeredScore.samePhrase(other: LayeredScore): Boolean =
+    copy(speed = 1, seed = 1u) == other.copy(speed = 1, seed = 1u)
+
+/**
+ * True when [this] continues [previous]'s strokes with only speed, seed or an eased non-reversed
+ * directional accent changed (ADR 0083). Easing for more travel preserves the phrase's age.
+ */
+internal fun LayeredScore.isEasedFrom(previous: LayeredScore): Boolean {
+    val before = previous.upRate - previous.downRate
+    val after = upRate - downRate
+    if (before == 0 || before * after < 0 || kotlin.math.abs(after) > kotlin.math.abs(before))
+        return false
+    return copy(upRate = 100, downRate = 100)
+        .samePhrase(previous.copy(upRate = 100, downRate = 100))
 }

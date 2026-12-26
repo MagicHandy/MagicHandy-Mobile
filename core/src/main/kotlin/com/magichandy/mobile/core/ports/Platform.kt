@@ -37,6 +37,8 @@ public enum class DiagnosticKind {
     /** Immediate linear playback exhausted its queue or missed its allowed delivery window. */
     IntifaceStarved,
     ClockSyncUnavailable,
+    /** A bounded motion response ended early. Retain only event count and timestamp. */
+    PlanInterrupted,
 }
 
 /** Only a timestamp and an allowed event category may cross the reporting boundary. */

@@ -9,18 +9,63 @@ import com.magichandy.mobile.core.score.SemanticScore
 import kotlin.math.abs
 import kotlin.math.ceil
 
-internal fun compileScore(score: SemanticScore, model: HandyModel): ContinuousPlan? =
+internal data class StrokePace(val lengthPercent: Int, val effectivePercent: Double)
+
+internal fun compileScore(
+    score: SemanticScore,
+    model: HandyModel,
+    topSpeed: Int = 100,
+): ContinuousPlan? =
     when (score) {
         is GestureScore -> compileGesture(score, model)
-        is LayeredScore -> compileLayered(score, model)
+        is LayeredScore -> compileLayered(score, model, topSpeed)
     }
+
+/**
+ * Estimates mean travel delivered at each stroke length for [score]'s speed and directional rates
+ * on [model], without altering playback (desktop v1.5.0 `stroke_pace.go`).
+ */
+internal fun strokePaces(
+    score: LayeredScore,
+    model: HandyModel,
+    topSpeed: Int,
+    lengths: IntArray = intArrayOf(15, 25, 40, 60, 100),
+): List<StrokePace> {
+    val result = ArrayList<StrokePace>(lengths.size)
+    for (length in lengths) {
+        val probe =
+            LayeredScore(
+                low = 0,
+                high = length,
+                speed = score.speed.coerceAtMost(topSpeed).coerceAtLeast(1),
+                floor = length,
+                ceiling = length,
+                paceVariation = 0,
+                cycles = 4,
+                upRate = score.upRate,
+                downRate = score.downRate,
+                layers = emptyList(),
+            )
+        val plan = compileLayered(probe, model, topSpeed) ?: return emptyList()
+        result += StrokePace(length, plan.fittedSpeed(model))
+    }
+    return result
+}
 
 private data class TimedLeg(val stroke: StrokeLeg, val duration: Long)
 
 private fun millis(time: Double) = maxOf(1L, ceil(time - maxOf(1e-6, time * 2e-8)).toLong())
 
-internal fun compileLayered(spec: LayeredScore, model: HandyModel): ContinuousPlan? {
-    val path = if (spec.groups.isEmpty()) fieldLegs(spec, model) else phraseLegs(spec, model)
+internal fun compileLayered(
+    spec: LayeredScore,
+    model: HandyModel,
+    topSpeed: Int = 100,
+): ContinuousPlan? {
+    val paceLimit =
+        if (spec.paceCentered && spec.paceVariation > 0) maxOf(spec.speed, topSpeed) else 0
+    val path =
+        if (spec.groups.isEmpty()) fieldLegs(spec, model, paceLimit)
+        else phraseLegs(spec, model, paceLimit)
     if (path.size < 2) return null
     val legs = path.map { it.stroke }
     val desired = LongArray(path.size) { path[it].duration }
@@ -42,8 +87,20 @@ internal fun compileLayered(spec: LayeredScore, model: HandyModel): ContinuousPl
             if (curves.sumOf { it.duration } < best.sumOf { it.duration }) best = curves
         }
     }
-    return ContinuousPlan.prepared(best, model.travelRate(spec.speed), budget)
+    return ContinuousPlan.prepared(best, model.travelRate(spec.speed), budget, paceLimit)
 }
+
+private fun sameStrokeShare(a: StrokeLeg, b: StrokeLeg): Double {
+    val x = abs(a.to - a.from)
+    val y = abs(b.to - b.from)
+    val hi = maxOf(x, y)
+    if (hi <= 0.0) return 0.0
+    return maxOf(0.0, 2.0 * minOf(x, y) / hi - 1.0)
+}
+
+private fun coupledDuration(slow: Long, requested: Long, fitted: Long, share: Double): Long =
+    if (share >= 1.0) (fitted * slow + requested - 1) / requested
+    else slow + ceil(slow * share * (fitted - requested) / requested - 1e-9).toLong()
 
 private fun directionalFit(
     spec: LayeredScore,
@@ -53,29 +110,30 @@ private fun directionalFit(
 ): List<StrokeCurve>? {
     val d = desired.copyOf()
     if (spec.upRate == spec.downRate) return fitStrokeCurves(legs, d, budget)
-    if (spec.groups.isEmpty())
-        repeat(16) {
-            val fitted = fitStrokeCurves(legs, d, budget) ?: return null
-            var changed = false
-            for ((i, leg) in legs.withIndex()) if (
-                (leg.to > leg.from) == (spec.upRate > spec.downRate)
-            ) {
-                for (j in intArrayOf((i + legs.size - 1) % legs.size, (i + 1) % legs.size)) {
-                    val minimum = (d[i] * desired[j] + desired[i] - 1) / desired[i]
-                    if (d[j] < minimum) {
-                        d[j] = minimum
-                        changed = true
-                    }
+    val phrase = spec.groups.isNotEmpty()
+    repeat(16) {
+        val fitted = fitStrokeCurves(legs, d, budget) ?: return null
+        var changed = false
+        for ((i, leg) in legs.withIndex()) if (
+            (leg.to > leg.from) == (spec.upRate > spec.downRate) && d[i] > desired[i]
+        ) {
+            for (j in intArrayOf((i + legs.size - 1) % legs.size, (i + 1) % legs.size)) {
+                val share = if (phrase) sameStrokeShare(leg, legs[j]) else 1.0
+                val minimum = coupledDuration(desired[j], desired[i], d[i], share)
+                if (d[j] < minimum) {
+                    d[j] = minimum
+                    changed = true
                 }
             }
-            if (!changed) return fitted
         }
+        if (!changed) return fitted
+    }
     desired.copyInto(d)
     return fitStrokeCurves(legs, d, budget, commonClock = true)
 }
 
-private fun fieldLegs(spec: LayeredScore, model: HandyModel): List<TimedLeg> {
-    val field = LayeredField(spec, model)
+private fun fieldLegs(spec: LayeredScore, model: HandyModel, topSpeed: Int): List<TimedLeg> {
+    val field = LayeredField(spec, model, topSpeed = topSpeed)
     val turns = field.turns()
     val legs = mutableListOf<TimedLeg>()
     for (i in turns.indices) {
@@ -163,7 +221,7 @@ private fun orderedTurns(groups: List<PhraseGroup>): List<Turn> {
     return turns
 }
 
-private fun phraseLegs(s: LayeredScore, model: HandyModel): List<TimedLeg> {
+private fun phraseLegs(s: LayeredScore, model: HandyModel, topSpeed: Int): List<TimedLeg> {
     val turns = orderedTurns(s.groups)
     val count = turns.size / 2
     if (
@@ -174,7 +232,7 @@ private fun phraseLegs(s: LayeredScore, model: HandyModel): List<TimedLeg> {
     )
         return emptyList()
     val repeats = maxOf(1, (s.cycles + count - 1) / count)
-    val field = LayeredField(s, model, count * repeats)
+    val field = LayeredField(s, model, count * repeats, topSpeed)
     return List(turns.size * repeats) { index ->
         val i = index % turns.size
         val from = turns[(i + turns.size - 1) % turns.size].position.toDouble()

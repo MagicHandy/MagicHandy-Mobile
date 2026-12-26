@@ -46,16 +46,21 @@ fun ChatBanners(
                         tone = BannerTone.Warn,
                         title = stringResource(R.string.banner_held_title),
                         body =
-                            stringResource(
-                                if (
-                                    state.run.phase == RunPhase.Playing ||
-                                        state.run.phase == RunPhase.Edging
-                                ) {
-                                    R.string.banner_held_playing
-                                } else {
-                                    R.string.banner_held_stopped
-                                }
-                            ),
+                            state.autopilot.retryIn?.let {
+                                val seconds =
+                                    ((it.inWholeMilliseconds + 999L) / 1000L).coerceAtLeast(1L)
+                                stringResource(R.string.auto_plan_retry, seconds)
+                            }
+                                ?: stringResource(
+                                    if (
+                                        state.run.phase == RunPhase.Playing ||
+                                            state.run.phase == RunPhase.Edging
+                                    ) {
+                                        R.string.banner_held_playing
+                                    } else {
+                                        R.string.banner_held_stopped
+                                    }
+                                ),
                     )
                 Banner.ResumePositionNotReached ->
                     BannerView(
@@ -170,17 +175,24 @@ private fun StartRefusedBanner(
     onOpenSettings: () -> Unit,
 ) {
     val title = stringResource(R.string.banner_refused_title)
+    @Composable
+    fun DeviceNotice(@androidx.annotation.StringRes message: Int) {
+        BannerView(
+            BannerTone.Warn,
+            title,
+            stringResource(message),
+            actionLabel = stringResource(R.string.banner_open_devices),
+            onAction = onOpenDevices,
+        )
+    }
     when (cause) {
         StartRefusal.JournalUnavailable ->
             BannerView(BannerTone.Warn, title, stringResource(R.string.banner_refused_journal))
-        StartRefusal.NoDeviceInRun ->
-            BannerView(
-                BannerTone.Warn,
-                title,
-                stringResource(R.string.banner_refused_no_device),
-                actionLabel = stringResource(R.string.banner_open_devices),
-                onAction = onOpenDevices,
-            )
+        StartRefusal.TestInProgress -> DeviceNotice(R.string.start_test_active)
+        StartRefusal.VibratorDisconnected -> DeviceNotice(R.string.start_vibration_lost)
+        StartRefusal.VibratorMuted -> DeviceNotice(R.string.start_vibration_zero)
+        StartRefusal.VibratorBelowStep -> DeviceNotice(R.string.start_vibration_step)
+        StartRefusal.NoDeviceInRun -> DeviceNotice(R.string.banner_refused_no_device)
         StartRefusal.MotionModeOff ->
             BannerView(
                 BannerTone.Warn,

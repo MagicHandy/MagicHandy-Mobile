@@ -145,6 +145,18 @@ public data class BufferedPlaybackTiming(
 
 /** One device owner. All output enters here from the single motion engine. */
 public interface DeviceTransport {
+    /** Redacted terminal event for this lease only. Must be nonblocking, including during Stop. */
+    public val linkFault: MotionFaultKind?
+        get() = null
+
+    /** Finest vibration motor resolution in steps. Null when unknown or inapplicable. */
+    public val vibrationSteps: Int?
+        get() = null
+
+    /** Coarsest vibration motor resolution for predicting whether accents remain distinct. */
+    public val coarseVibrationSteps: Int?
+        get() = vibrationSteps
+
     /** Confirmed immediate linear movement. Enqueuing future endpoints produces no evidence. */
     public val linearReceipt: StateFlow<LinearReceipt?>?
         get() = null

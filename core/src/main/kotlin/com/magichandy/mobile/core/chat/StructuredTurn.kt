@@ -14,6 +14,7 @@ import com.magichandy.mobile.core.score.LayeredScore
 import com.magichandy.mobile.core.score.SemanticScore
 import com.magichandy.mobile.core.score.TempoScore
 import com.magichandy.mobile.core.score.VibrationEnvelope
+import com.magichandy.mobile.core.score.VibrationMode
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
@@ -88,6 +89,14 @@ internal fun validateProposal(raw: String, c: TurnContext, request: ModelRequest
     val edits = json["edits"]?.editGroups() ?: JsonObject(emptyMap())
     if (action == "none" || action == "stop") {
         require(edits.isEmpty())
+        if (
+            action == "none" &&
+                !c.running &&
+                c.vibrator == "/vibrator-only" &&
+                vibration != null &&
+                vibration.mode !in setOf(VibrationMode.Off, VibrationMode.Follow)
+        )
+            require(vibration.canStartSolo)
         return Proposal(reply, action, hold = hold, vibration = vibration)
     }
     require(
@@ -96,6 +105,8 @@ internal fun validateProposal(raw: String, c: TurnContext, request: ModelRequest
             c.maximum >= c.minimum &&
             ((action == "update" && c.running) || (action == "start" && !c.running))
     )
+    if (action == "start" && c.vibrator == "/vibrator-only" && vibration != null)
+        require(vibration.canStartSolo)
     val next =
         when (val base = c.base) {
             is LayeredScore -> base.edited(edits)

@@ -69,6 +69,7 @@ fun LiveScreen(
     onOpenAutopilotSettings: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenFault: () -> Unit = {},
+    onOpenDevices: () -> Unit = {},
     position: ((DeviceId) -> CommandedPosition?)? = null,
 ) {
     val dimens = MagicHandyTheme.dimens
@@ -88,7 +89,7 @@ fun LiveScreen(
         state.banners.filterIsInstance<Banner.CheckInDue>().forEach {
             CheckInBanner(it, onIntent)
         }
-        state.motionFault?.let { FaultNotice(it, onOpenFault) }
+        state.motionFault?.let { FaultNotice(it, onOpenFault, onOpenDevices) }
         Figure(state, onIntent)
         val inRun = state.devices.devices.filter { it.membership is RunMembership.InRun }
         if (inRun.isNotEmpty()) DeviceOutputs(inRun, position)

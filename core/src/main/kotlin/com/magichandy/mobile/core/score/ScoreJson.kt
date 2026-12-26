@@ -21,6 +21,7 @@ internal fun LayeredScore.toJson(): JsonObject = buildJsonObject {
     put("anchor_percent", anchor)
     put("memory_cycles", memory)
     put("pace_variation_percent", paceVariation)
+    if (paceCentered) put("pace_centered", true)
     put("variation_mode", if (drift) "drift" else "waves")
     put("seed", seed.toLong())
     if (softness > 0) put("turn_softness_percent", softness)
@@ -85,6 +86,7 @@ internal fun JsonObject.layeredScore(): LayeredScore {
         n("anchor_percent", 50),
         n("memory_cycles", 10),
         n("pace_variation_percent", 12),
+        this["pace_centered"]?.jsonPrimitive?.boolean ?: false,
         this["variation_mode"]?.jsonPrimitive?.content == "drift",
         n("turn_softness_percent", 0),
         n("cadence_hold_percent", 0),

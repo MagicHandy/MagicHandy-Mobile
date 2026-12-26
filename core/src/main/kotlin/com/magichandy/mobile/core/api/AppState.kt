@@ -113,6 +113,14 @@ public enum class StartRefusal {
 
     /** No connected device is in the next run. */
     NoDeviceInRun,
+    /** A motor test owns output until it ends or is stopped. */
+    TestInProgress,
+    /** A solo vibrator must be reconnected before starting. */
+    VibratorDisconnected,
+    /** The saved maximum silences the only selected output. */
+    VibratorMuted,
+    /** The maximum cannot reach even one hardware step. */
+    VibratorBelowStep,
 
     /** The motion mode is Off. */
     MotionModeOff,

@@ -103,6 +103,7 @@ internal class ChatProposal(
             return chatCurrent() &&
                 now.streamGeneration == captured.streamGeneration &&
                 now.score === captured.score &&
+                now.vibration === captured.vibration &&
                 now.edgeRevision == captured.edgeRevision &&
                 now.journal?.runId == captured.journal?.runId &&
                 now.members == captured.members &&
@@ -136,7 +137,8 @@ internal class ChatProposal(
                 style = settings.style,
                 persona = persona,
                 recentRequests = recentRequests(state, history.recent),
-                vibrator = state.vibratorContext(),
+                vibrator = state.vibratorContext(captured.unavailableVibrators(state)),
+                vibrationFacts = captured.vibrationFacts(state),
                 tempo = captured.tempo?.plan?.score,
                 previousTempo = captured.previousTempo,
                 airAllowed = state.valveAllowed(),
@@ -307,6 +309,7 @@ internal class ChatProposal(
                             score,
                             MotionSource.Chat,
                             proposal.action == "start",
+                            proposal.vibration,
                             ::current,
                         )
                 )
@@ -316,10 +319,11 @@ internal class ChatProposal(
                     previous?.speed?.coerceAtMost(state.run.limits.topSpeed.value)
                         ?: state.run.commandedPace?.value
                 val motionReceipt = score?.strokeReceipt(previous, priorPace, state.run.limits)
-                proposal.vibration?.let {
-                    if (!devices.playback.applyVibration(captured.epoch, it, MotionSource.Chat))
-                        return@withContext null
-                }
+                if (score == null)
+                    proposal.vibration?.let {
+                        if (!devices.playback.applyVibration(captured.epoch, it, MotionSource.Chat))
+                            return@withContext null
+                    }
                 when (proposal.hold) {
                     StandingWish.Hold -> planner.standingHold(true)
                     StandingWish.Release -> planner.standingHold(false)
@@ -343,7 +347,7 @@ internal class ChatProposal(
                         accepted.airBalance != captured.airBalance ||
                         proposal.vibration != null && accepted.vibration != captured.vibration
                 )
-                    planner.chatChangedMotion()
+                    planner.chatChangedMotion(captured.score?.score, accepted.score?.score)
                 ChatEntry.Message(
                     EntryId(java.util.UUID.randomUUID().toString()),
                     d.clock.now(),

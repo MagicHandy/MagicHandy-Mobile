@@ -1,5 +1,6 @@
 package com.magichandy.mobile.transport.intiface
 
+import com.magichandy.mobile.core.api.CapabilityLevel
 import com.magichandy.mobile.core.api.ConnectionKind
 import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.DeviceId
@@ -7,6 +8,7 @@ import com.magichandy.mobile.core.api.DeviceLimit
 import com.magichandy.mobile.core.api.DeviceSettings
 import com.magichandy.mobile.core.api.IntifaceChoice
 import com.magichandy.mobile.core.api.Percent
+import com.magichandy.mobile.core.api.RunPhase
 import com.magichandy.mobile.core.api.StepDirection
 import com.magichandy.mobile.core.api.StopSource
 import com.magichandy.mobile.core.api.UnconfirmedCause
@@ -14,15 +16,19 @@ import com.magichandy.mobile.core.api.UserIntent
 import com.magichandy.mobile.core.ports.DeviceDirectory
 import com.magichandy.mobile.core.ports.DeviceRef
 import com.magichandy.mobile.core.ports.DeviceTransport
+import com.magichandy.mobile.core.ports.ModelRequest
 import com.magichandy.mobile.core.ports.OutputFence
 import com.magichandy.mobile.core.ports.OutputSlice
 import com.magichandy.mobile.core.ports.SavedDevice
 import com.magichandy.mobile.core.ports.StopEvidence
+import com.magichandy.mobile.core.ports.StructuredProvider
+import com.magichandy.mobile.core.ports.TextResult
 import com.magichandy.mobile.core.ports.TimedDevice
 import com.magichandy.mobile.core.ports.confirmIdleForConnection
 import com.magichandy.mobile.core.score.VibrationEnvelope
 import com.magichandy.mobile.core.score.VibrationMode
 import com.magichandy.mobile.transport.simulated.DebugFixture
+import com.magichandy.mobile.transport.simulated.SimulatedModelProvider
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -145,16 +151,30 @@ internal class VibratorTest {
             var observedRefusal = false
             val id = DeviceId("vibrator")
             val choice = runBlocking { peer.find().single { it.family == DeviceFamily.Vibrator } }
+            var level = 25
+            val model =
+                object : StructuredProvider by SimulatedModelProvider() {
+                    override suspend fun complete(
+                        request: ModelRequest,
+                        preview: (String) -> Unit,
+                    ) =
+                        TextResult.Completed(
+                            """{"action":"none","edits":[],"reply":"Done.","vibration_level":$level}"""
+                        )
+                }
             val fixture =
                 DebugFixture(this) { dependencies ->
                     val directory = dependencies.devices
                     dependencies.copy(
+                        provider = { model },
                         devices =
                             object : DeviceDirectory by directory {
                                 override suspend fun connect(
                                     device: DeviceId,
                                     ownerScope: CoroutineScope,
                                 ): DeviceTransport {
+                                    if (device != id)
+                                        return checkNotNull(directory.connect(device, ownerScope))
                                     val row =
                                         saved
                                             .single { it.ref.id == id }
@@ -207,10 +227,15 @@ internal class VibratorTest {
                                             }
                                     }
                                 }
-                            }
+                            },
                     )
                 }
             fixture.onboard()
+            val saved = fixture.d.models.state.value.models.values.single()
+            fixture.d.models.save(
+                saved.copy(info = saved.info.copy(capability = CapabilityLevel.Simple))
+            )
+            fixture.connect(DeviceId("handy"))
             fixture.connect(id)
             fixture.send(UserIntent.StartMotion)
             advanceTimeBy(4500)
@@ -229,6 +254,17 @@ internal class VibratorTest {
             val lowered = peer.scalars.drop(after)
             assertTrue(lowered.any { it > 0.0 })
             assertTrue(lowered.all { it <= 0.10 })
+            val pace = fixture.core.state.value.run.commandedPace
+            fixture.send(UserIntent.SendMessage("Reduce vibration."))
+            advanceTimeBy(600)
+            assertTrue(peer.scalars.last() in 0.0..0.10)
+            level = 0
+            fixture.send(UserIntent.SendMessage("Silence vibration."))
+            advanceTimeBy(500)
+            runCurrent()
+            assertEquals(0.0, peer.scalars.last())
+            assertEquals(RunPhase.Playing, fixture.core.state.value.run.phase)
+            assertEquals(pace, fixture.core.state.value.run.commandedPace)
             fixture.core.emergencyStop(StopSource.AppFooter)
             runCurrent()
             assertEquals(0.0, peer.scalars.last())

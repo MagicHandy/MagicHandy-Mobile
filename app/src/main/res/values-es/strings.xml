@@ -783,4 +783,12 @@
     <string name="shelf_unavailable">Edge no disponible</string>
     <string name="shelf_show">Mostrar ajustes de Edge</string>
     <string name="shelf_hide">Ocultar ajustes de Edge</string>
+    <string name="fault_intiface_removed">Intiface perdió un dispositivo seleccionado. Comprueba la conexión en Dispositivos.</string>
+    <string name="fault_intiface_session">Se perdió la conexión con Intiface. Comprueba el puente y vuelve a conectar en Dispositivos.</string>
+    <string name="start_test_active">Hay una prueba de motor activa. Espera a que termine o pulsa Detener.</string>
+    <string name="start_vibration_lost">El vibrador se desconectó. Vuelve a conectarlo en Dispositivos.</string>
+    <string name="start_vibration_zero">El vibrador no puede iniciarse en cero. Revisa el nivel y el máximo en Dispositivos.</string>
+    <string name="start_vibration_step">El máximo es inferior a un paso del motor. Revisa los ajustes del vibrador.</string>
+    <string name="auto_plan_retry">No hay un plan de movimiento válido. Nuevo intento en %1$d s.</string>
+    <string name="auto_frequency_advanced">Los niveles altos favorecen cambios frecuentes. Avanzado puede elegir de 2 segundos a 5 minutos en cualquier nivel. Los intervalos cortos consumen más solicitudes.</string>
 </resources>

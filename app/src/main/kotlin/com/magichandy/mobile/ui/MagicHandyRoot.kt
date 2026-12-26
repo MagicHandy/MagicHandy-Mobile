@@ -385,6 +385,7 @@ private fun RouteContent(
                 onBack = { nav.pop() },
                 onOpenAutopilotSettings = { nav.openSheet(SheetPage.Autopilot) },
                 onOpenFault = { nav.push(Route.MotionFault) },
+                onOpenDevices = { nav.selectDestination(Route.Devices) },
                 position = calls.commandedPosition,
             )
         is Route.DeviceDetail -> {

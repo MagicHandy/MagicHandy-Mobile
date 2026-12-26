@@ -771,4 +771,12 @@
     <string name="shelf_unavailable">Edge は使用できません</string>
     <string name="shelf_show">ホールドの調整を表示</string>
     <string name="shelf_hide">ホールドの調整を閉じる</string>
+    <string name="fault_intiface_removed">選択したデバイスが Intiface から切断されました。デバイス画面で接続を確認してください。</string>
+    <string name="fault_intiface_session">Intiface との接続が切れました。ブリッジを確認し、デバイス画面で再接続してください。</string>
+    <string name="start_test_active">モーターをテスト中です。終了を待つか停止をタップしてください。</string>
+    <string name="start_vibration_lost">バイブレーターが切断されました。デバイス画面で再接続してください。</string>
+    <string name="start_vibration_zero">レベルがゼロのため開始できません。デバイス画面でレベルと上限を確認してください。</string>
+    <string name="start_vibration_step">上限がモーターの最小ステップ未満です。バイブレーターの設定を確認してください。</string>
+    <string name="auto_plan_retry">有効な動作プランがありません。%1$d 秒後に再試行します。</string>
+    <string name="auto_frequency_advanced">高いほど頻繁に変化します。上級はどのレベルでも2秒から5分の間隔を選べます。短い間隔ではモデルへのリクエストが増えます。</string>
 </resources>

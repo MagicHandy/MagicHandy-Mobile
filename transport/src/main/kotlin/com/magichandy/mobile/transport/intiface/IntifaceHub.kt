@@ -2,6 +2,7 @@
 package com.magichandy.mobile.transport.intiface
 
 import com.magichandy.mobile.core.api.DeviceFamily
+import com.magichandy.mobile.core.api.MotionFaultKind
 import com.magichandy.mobile.core.ports.BridgeSelectionRequired
 import com.magichandy.mobile.core.ports.BridgeTarget
 import com.magichandy.mobile.core.ports.DiagnosticKind
@@ -187,11 +188,14 @@ internal class BridgeSession(private val scope: CoroutineScope) {
         synchronized(socket.wire) { claims.remove(l.feature.index, l) }
     }
 
-    private fun changed(index: Int) {
+    private fun changed(index: Int, removed: Boolean) {
         val previous =
             synchronized(socket.wire) {
                 revision++
-                claims.remove(index)?.also { it.invalidate() }
+                claims.remove(index)?.also {
+                    if (removed) it.loss = MotionFaultKind.IntifaceDeviceRemoved
+                    it.invalidate()
+                }
             }
         previous?.lost?.invoke()
     }
@@ -202,7 +206,10 @@ internal class BridgeSession(private val scope: CoroutineScope) {
                 failed = true
                 claims.values.toList().also {
                     claims.clear()
-                    it.forEach(BridgeLease::invalidate)
+                    it.forEach { lease ->
+                        lease.loss = MotionFaultKind.IntifaceSessionFailed
+                        lease.invalidate()
+                    }
                 }
             }
         ping?.cancel()
@@ -270,6 +277,8 @@ internal class BridgeLease(
     @Volatile
     var generation = 0L
         private set
+
+    @Volatile var loss: MotionFaultKind? = null
 
     var onInvalidate: () -> Unit = {}
 

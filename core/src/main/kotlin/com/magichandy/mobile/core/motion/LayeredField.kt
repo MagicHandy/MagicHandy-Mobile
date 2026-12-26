@@ -17,10 +17,15 @@ internal class LayeredField(
     val score: LayeredScore,
     private val model: HandyModel,
     private val cycles: Int = score.cycles,
+    topSpeed: Int = 100,
 ) {
     private val width = (score.high - score.low).toDouble()
     private val ceiling = if (score.ceiling == 0) width else score.ceiling.toDouble()
     private val rate = model.travelRate(score.speed)
+    private val paceRoom =
+        if (score.paceCentered && score.paceVariation > 0)
+            model.travelRate(maxOf(score.speed, topSpeed)) / rate
+        else 1.0
 
     private fun wave(u: Double, memory: Double, phase: Double) =
         cos(2 * PI * (u * maxOf(1, (cycles / memory).roundToInt()) / cycles + phase))
@@ -79,9 +84,15 @@ internal class LayeredField(
         return if (l.inverted) 1 - raw else raw
     }
 
-    fun pace(u: Double): Double {
+    private fun basePace(u: Double): Double {
         val amount = score.paceVariation / 100.0
-        var pace = 1 - amount + amount * field(u, 0x85ebca6bu)
+        val drift = field(u, 0x85ebca6bu)
+        if (!score.paceCentered) return 1 - amount + amount * drift
+        return minOf(maxOf(1.0, paceRoom), 1 + amount * (drift - 0.5))
+    }
+
+    fun pace(u: Double): Double {
+        var pace = basePace(u)
         for (l in score.layers) if (l.axis == LayerAxis.Pace) {
             val depth = (if (l.lowRate == 0) 0.5 else 1 - l.lowRate / 100.0) * (l.amount / 100.0)
             pace *= 1 - depth + depth * envelope(u, l)

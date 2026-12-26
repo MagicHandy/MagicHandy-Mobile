@@ -11,9 +11,17 @@ import kotlin.time.Duration.Companion.seconds
 internal class Timing(private val random: Random = Random.Default) {
     private val windows = listOf(90..240, 60..150, 45..120, 20..60, 14..45, 10..35, 8..24, 8..16)
 
+    fun window(level: ChangeFrequency) = windows[level.level - 1]
+
     fun floor(level: ChangeFrequency) = maxOf(8, windows[level.level - 1].first / 2)
 
-    fun motion(level: ChangeFrequency, next: String, seconds: Int?): Duration {
+    fun motion(
+        level: ChangeFrequency,
+        next: String,
+        seconds: Int?,
+        advanced: Boolean = false,
+    ): Duration {
+        if (advanced && seconds != null) return seconds.coerceIn(2, 300).seconds
         if (seconds != null)
             return (seconds * (1 + 0.12 * (2 * random.nextDouble() - 1)))
                 .roundToInt()
@@ -21,6 +29,10 @@ internal class Timing(private val random: Random = Random.Default) {
                 .seconds
         return sample(windows[level.level - 1], next)
     }
+
+    /** Varies a brief self-returning change by up to 12%, bounded to 2..15 seconds (ADR 0082). */
+    fun returnAfter(seconds: Int): Duration =
+        (seconds * (1 + 0.12 * (2 * random.nextDouble() - 1))).roundToInt().coerceIn(2, 15).seconds
 
     fun speech(next: String) = sample(35..120, next)
 

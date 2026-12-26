@@ -20,6 +20,7 @@ import com.magichandy.mobile.core.api.ReactionStyle
 import com.magichandy.mobile.core.api.ReplyLength
 import com.magichandy.mobile.core.api.Secret
 import com.magichandy.mobile.core.api.UserIntent
+import com.magichandy.mobile.core.fixtures.withFreshLayeredDefaults
 import com.magichandy.mobile.core.ports.ModelCatalog
 import com.magichandy.mobile.core.ports.Preferences
 import com.magichandy.mobile.core.ports.SavedModel
@@ -45,7 +46,7 @@ import org.junit.jupiter.api.TestFactory
 
 internal class HostedParityTest {
     @TestFactory
-    fun `public hosted turns reproduce every field of the alpha89 Terra bodies`() =
+    fun `hosted turns reproduce Terra bodies with the two fresh Layered defaults`() =
         listOf(
                 Triple("terra-layered-en", MotionMode.Layered, AppLanguage.English),
                 Triple("terra-creative_v2-es", MotionMode.Simple, AppLanguage.Spanish),
@@ -148,7 +149,17 @@ internal class HostedParityTest {
     ) {
         var requests = 0
         val wire = MemoryHttp { req ->
-            assertEquals(fixture, Json.parseToJsonElement(req.payload()))
+            val expected =
+                if (mode != MotionMode.Layered) fixture
+                else {
+                    val input = fixture.getValue("input").jsonArray
+                    val first = input.first().jsonObject
+                    val content =
+                        first.getValue("content").jsonPrimitive.content.withFreshLayeredDefaults()
+                    val developer = JsonObject(first + ("content" to JsonPrimitive(content)))
+                    JsonObject(fixture + ("input" to JsonArray(listOf(developer) + input.drop(1))))
+                }
+            assertEquals(expected, Json.parseToJsonElement(req.payload()))
             val reply =
                 when (mode) {
                     MotionMode.Layered ->

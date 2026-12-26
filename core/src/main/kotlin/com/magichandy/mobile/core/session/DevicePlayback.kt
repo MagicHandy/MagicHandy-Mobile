@@ -60,6 +60,7 @@ internal class DevicePlayback(
         score: SemanticScore,
         source: MotionSource,
         canStart: Boolean,
+        vibration: VibrationEnvelope? = null,
         admitted: () -> Boolean = { true },
     ): Boolean {
         val before = engine.state.value
@@ -82,13 +83,26 @@ internal class DevicePlayback(
                     .toSet()
         if (ids.isEmpty() || before.members.isEmpty() && !canStart) return false
         val model = calibration(ids)
-        val plan = withContext(d.dispatchers.io) { compileScore(score, model) } ?: return false
+        val topSpeed = ui.value.run.limits.topSpeed.value
+        val plan =
+            withContext(d.dispatchers.io) { compileScore(score, model, topSpeed) } ?: return false
         val current = engine.state.value
+        val hasLinear = ids.any { current.owners[it]?.device?.family != DeviceFamily.Vibrator }
+        val effectiveVibration =
+            when {
+                vibration == null -> null
+                canApplyVibration(ids, vibration) -> vibration
+                hasLinear -> null
+                else -> return false
+            }
         if (
             !admitted() ||
                 isMotionOff() ||
                 current.streamGeneration != before.streamGeneration ||
                 current.score !== before.score ||
+                current.vibration !== before.vibration ||
+                (before.members.isEmpty() &&
+                    selectedDevices(ui.value, null, null).toSet() != ids) ||
                 current.epoch != epoch ||
                 current.members != before.members ||
                 current.owners != before.owners
@@ -96,7 +110,12 @@ internal class DevicePlayback(
             return false
         val request = ScoreRequest(score, source, plan)
         if (before.members.isNotEmpty()) {
-            if (before.journal?.let { engine.selectScore(epoch, it, request) } != true) return false
+            if (
+                before.journal?.let {
+                    engine.selectScore(epoch, it, request, effectiveVibration)
+                } != true
+            )
+                return false
             ui.update { state ->
                 val live = engine.state.value
                 state.copy(
@@ -110,7 +129,7 @@ internal class DevicePlayback(
             return true
         }
         if (engine.state.value.members.isNotEmpty()) return false
-        start(epoch, null, request)
+        start(epoch, null, request, only = ids, vibration = effectiveVibration)
         return engine.state.value.score === request
     }
 
@@ -128,8 +147,7 @@ internal class DevicePlayback(
         )
             return false
         if (s.members.isNotEmpty())
-            return s.members.any { s.owners[it]?.device?.family == DeviceFamily.Vibrator } &&
-                engine.vibration(epoch, envelope)
+            return canApplyVibration(s.members, envelope) && engine.vibration(epoch, envelope)
         if (
             envelope.mode in
                 setOf(
@@ -155,7 +173,7 @@ internal class DevicePlayback(
             vibration = envelope,
             automatic = source == MotionSource.Autopilot,
         )
-        return engine.state.value.vibration?.envelope == envelope
+        return engine.state.value.vibration?.envelope == envelope.copy(restart = false)
     }
 
     suspend fun applyTempo(
@@ -200,7 +218,7 @@ internal class DevicePlayback(
         return engine.state.value.tempo?.plan?.score == score
     }
 
-    private fun calibration(ids: Set<DeviceId>) =
+    internal fun calibration(ids: Set<DeviceId>) =
         HandyModel.calibration(
             ui.value.devices.devices
                 .filter { it.id in ids }
@@ -218,6 +236,65 @@ internal class DevicePlayback(
                 put("profile_peak_velocity_percent_per_second", peak.toInt())
             else put("profile_peak_velocity_percent_per_second", peak)
         }
+    }
+
+    private fun canApplyVibration(ids: Set<DeviceId>, envelope: VibrationEnvelope): Boolean {
+        val state = engine.state.value
+        return ui.value.devices.devices.any { row ->
+            row.id in ids &&
+                row.family == DeviceFamily.Vibrator &&
+                state.owners[row.id]?.let { owner ->
+                    owner.linkFault == null &&
+                        (envelope.mode == VibrationMode.Off || row.vibrationRefusal(owner) == null)
+                } == true
+        }
+    }
+
+    /** A silent companion never blocks a playable linear lead. */
+    fun startRefusal(
+        only: Set<DeviceId>? = null,
+        envelope: VibrationEnvelope? = null,
+    ): StartRefusal? {
+        val live = engine.state.value
+        if (live.journal?.intended == RunIntent.TestMotor && live.members.isNotEmpty())
+            return StartRefusal.TestInProgress
+        val ids = only ?: live.members.ifEmpty { selectedDevices(ui.value, null, null).toSet() }
+        val rows = ui.value.devices.devices
+        if (ids.isEmpty())
+            return if (
+                rows.none {
+                    it.family != DeviceFamily.Vibrator && it.status == DeviceStatus.Connected
+                } &&
+                    rows.any {
+                        it.family == DeviceFamily.Vibrator && it.status == DeviceStatus.Lost
+                    }
+            )
+                StartRefusal.VibratorDisconnected
+            else StartRefusal.NoDeviceInRun
+        val owners = ids.mapNotNull(live.owners::get)
+        if (owners.size != ids.size) {
+            val allVibrators = ids.all { id ->
+                rows.firstOrNull { it.id == id }?.family == DeviceFamily.Vibrator
+            }
+            return if (allVibrators) StartRefusal.VibratorDisconnected
+            else StartRefusal.NoDeviceInRun
+        }
+        if (owners.any { it.linkFault != null }) {
+            return if (
+                owners.any { it.device.family == DeviceFamily.Vibrator && it.linkFault != null }
+            )
+                StartRefusal.VibratorDisconnected
+            else StartRefusal.NoDeviceInRun
+        }
+        if (owners.any { it.device.family != DeviceFamily.Vibrator }) return null
+        val reasons = owners.map { owner ->
+            val row =
+                rows.firstOrNull { it.id == owner.device.id } ?: return StartRefusal.NoDeviceInRun
+            row.vibrationRefusal(owner)
+        }
+        if (reasons.all { it != null }) return reasons.first()
+        if (envelope != null && !envelope.canStartSolo) return StartRefusal.VibratorMuted
+        return null
     }
 
     fun hasRunRoster(): Boolean {
@@ -263,6 +340,11 @@ internal class DevicePlayback(
         }
         val state = ui.value
         val ids = selectedDevices(state, test, only)
+        if (test == null)
+            startRefusal(ids.toSet(), vibration)?.let {
+                refused(it)
+                return
+            }
         val leadId = lead()?.takeIf { it in ids } ?: ids.firstOrNull()
         val owners = ids.mapNotNull(engine.state.value.owners::get)
         when (
@@ -286,7 +368,35 @@ internal class DevicePlayback(
                     ui.update { it.copy(backendNotice = BackendNotice.ReconcileDevices) }
             StartDecision.Admitted -> {
                 ui.update { it.copy(run = it.run.copy(recentChanges = emptyList())) }
-                if (vibration != null && !engine.vibration(epoch, vibration)) return
+                // Arming the journal suspends. A changed ceiling or lost lease invalidates
+                // the proposal, even if it was playable before the storage write.
+                val hasLinear = owners.any { it.device.family != DeviceFamily.Vibrator }
+                val admittedVibration =
+                    if (test != null) vibration
+                    else {
+                        val reason = startRefusal(ids.toSet(), vibration)
+                        if (reason != null) {
+                            engine.stop(null, expected = epoch)
+                            refused(reason)
+                            return
+                        }
+                        when {
+                            vibration == null -> null
+                            canApplyVibration(ids.toSet(), vibration) -> vibration
+                            hasLinear && request != null -> null
+                            else -> {
+                                engine.stop(null, expected = epoch)
+                                refused(StartRefusal.VibratorMuted)
+                                return
+                            }
+                        }
+                    }
+                if (
+                    admittedVibration != null &&
+                        request == null &&
+                        !engine.vibration(epoch, admittedVibration)
+                )
+                    return
                 if (tempo != null || owners.all { it.device.family == DeviceFamily.VacuGlide }) {
                     if (
                         !engine.tempo(
@@ -300,7 +410,7 @@ internal class DevicePlayback(
                 }
                 if (request != null) {
                     val journal = engine.state.value.journal ?: return
-                    if (!engine.selectScore(epoch, journal, request)) return
+                    if (!engine.selectScore(epoch, journal, request, admittedVibration)) return
                 }
                 play(epoch, owners, leadId, test != null, PlaybackPosition())
             }
@@ -431,4 +541,15 @@ internal class DevicePlayback(
     private fun isMotionOff(): Boolean =
         ui.value.settings.motionMode == MotionMode.Off ||
             d.settings.state.value.values.mode == MotionMode.Off
+}
+
+private fun DeviceSummary.vibrationRefusal(owner: DeviceTransport): StartRefusal? {
+    val maximum = (settings as DeviceSettings.Vibrator).maxLevel.value
+    return when {
+        owner.linkFault != null -> StartRefusal.VibratorDisconnected
+        maximum == 0 -> StartRefusal.VibratorMuted
+        owner.vibrationSteps?.let { it.toLong() * maximum < 100 } == true ->
+            StartRefusal.VibratorBelowStep
+        else -> null
+    }
 }

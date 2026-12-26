@@ -140,6 +140,8 @@ public data class AutopilotState(
     public val checkIns: CheckIns,
     /** Separate, saved authority for the planner to choose a hold between messages. */
     public val allowAutomaticHolds: Boolean = false,
+    /** Remaining delay before retrying a rejected motion decision, absent during other holds. */
+    public val retryIn: Duration? = null,
 )
 
 /**

@@ -190,6 +190,7 @@ internal class MobileSession(dependencies: CoreDependencies) : MagicHandyCore {
                     last = s.epoch
                     ui.update { it.copy(stopEpoch = s.epoch.value) }
                 }
+                autopilot.observeEngine(s)
                 if (
                     uncertainEpoch != s.epoch &&
                         s.receipt?.outcomes.orEmpty().any { it.outcome == StopOutcome.Unconfirmed }
