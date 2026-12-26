@@ -67,4 +67,13 @@ internal class SpokenStopWatchTest {
         /** Silero's window: 32 ms at 16 kHz. */
         const val WINDOW = 512
     }
+
+    @Test
+    fun `short quiet and noisy speech after prolonged silence still gets a Stop check`() {
+        for (noise in listOf(0f, 0.44f)) {
+            val watch = SpokenStopWatch(turnThreshold = 0.7f, window = WINDOW)
+            val windows = List(300) { noise } + List(5) { 0.51f } + List(16) { noise }
+            assertEquals(listOf(312), feed(watch, windows))
+        }
+    }
 }

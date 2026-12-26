@@ -304,4 +304,17 @@ internal class ModelStoreTest {
                 "%02x".format(it)
             }
     }
+
+    @Test
+    fun `an interrupted transfer resumes at the saved byte and verifies the entire file`() {
+        val server = FakeServer(content, failAfter = 90000)
+        val store = ModelStore(root, server)
+        assertThrows<IOException> { runBlocking { store.download(listOf(model)) { _, _ -> } } }
+        assertFalse(store.has(model))
+        val resume = partFile().length()
+        assertTrue(resume > 0)
+        runBlocking { store.download(listOf(model)) { _, _ -> } }
+        assertEquals(listOf(0L, resume), server.requestedFrom)
+        assertArrayEquals(content, store.file(model).readBytes())
+    }
 }
