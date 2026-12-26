@@ -32,4 +32,19 @@ internal class TimingTest {
         assertTrue(draws[1].average() in 38.0..42.0)
         assertTrue(draws[2].average() in 51.0..55.0)
     }
+
+    @Test
+    fun `Advanced accepts the full interval across all preferences and keeps the fallback`() {
+        val t = Timing(Random(42))
+        for (i in 1..8) {
+            val level = ChangeFrequency(i)
+            for (s in listOf(4, 21, 300)) assertEquals(
+                s.toLong(),
+                t.motion(level, "normal", s, true).inWholeSeconds,
+            )
+            assertTrue(
+                t.motion(level, "normal", null, true).inWholeSeconds.toInt() in t.window(level)
+            )
+        }
+    }
 }
