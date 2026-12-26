@@ -4,6 +4,7 @@ package com.magichandy.mobile.transport.intiface
 
 import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.DeviceOutput
+import com.magichandy.mobile.core.api.MotionFaultKind
 import com.magichandy.mobile.core.api.Percent
 import com.magichandy.mobile.core.api.UnconfirmedCause
 import com.magichandy.mobile.core.ports.BridgeSelectionRequired
@@ -38,6 +39,12 @@ private constructor(
 ) : TimedDevice {
     private val target = lease.feature
     private val bridge = lease.socket
+    override val linkFault: MotionFaultKind?
+        get() = lease.loss
+
+    override val vibrationSteps: Int = target.motors.maxOf { it.steps }
+    override val coarseVibrationSteps: Int = target.motors.minOf { it.steps }
+
     override val stopTimeout: kotlin.time.Duration = 2.seconds
     override val interval: kotlin.time.Duration = maxOf(100, target.gap).milliseconds
     private val readout = kotlinx.coroutines.flow.MutableStateFlow<DeviceOutput?>(null)

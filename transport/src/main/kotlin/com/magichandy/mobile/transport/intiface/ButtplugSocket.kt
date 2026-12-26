@@ -31,7 +31,7 @@ internal class FencedBridgeRequest : IOException("Bridge submission fenced befor
 
 internal class ButtplugSocket(
     private val lost: () -> Unit,
-    private val changed: (Int) -> Unit = {},
+    private val changed: (Int, Boolean) -> Unit = { _, _ -> },
 ) : WebSocketListener() {
     internal data class Reply(val data: JsonObject, val elapsed: kotlin.time.Duration)
 
@@ -91,7 +91,10 @@ internal class ButtplugSocket(
                 val id = data.getValue("Id").jsonPrimitive.long
                 if (id == 0L) {
                     if (kind == "DeviceRemoved" || kind == "DeviceAdded")
-                        changed(data.getValue("DeviceIndex").jsonPrimitive.int)
+                        changed(
+                            data.getValue("DeviceIndex").jsonPrimitive.int,
+                            kind == "DeviceRemoved",
+                        )
                 } else {
                     val slot = synchronized(wire) { pending.remove(id) } ?: continue
                     if (slot.expected == kind)

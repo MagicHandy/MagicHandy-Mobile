@@ -3,6 +3,7 @@ package com.magichandy.mobile.transport.intiface
 
 import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.Limits
+import com.magichandy.mobile.core.api.MotionFaultKind
 import com.magichandy.mobile.core.api.PositionCommand
 import com.magichandy.mobile.core.api.UnconfirmedCause
 import com.magichandy.mobile.core.ports.BridgeSelectionRequired
@@ -57,6 +58,9 @@ private constructor(
             feature.steps,
             feature.preferredMillis,
         )
+    override val linkFault: MotionFaultKind?
+        get() = lease.loss
+
     override val stopTimeout: Duration = 2.seconds
     private val wire = lease.socket.wire
     private var run: Run? = null
