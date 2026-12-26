@@ -2,6 +2,7 @@ package com.magichandy.mobile.core.session
 
 import com.magichandy.mobile.core.api.AppState
 import com.magichandy.mobile.core.api.DeviceFamily
+import com.magichandy.mobile.core.api.DeviceId
 import com.magichandy.mobile.core.api.DeviceOutput
 import com.magichandy.mobile.core.api.DeviceSettings
 import com.magichandy.mobile.core.api.DeviceStatus
@@ -12,6 +13,17 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+/** Vibrators whose live transport is lost or whose ceiling cannot reach one motor step. */
+internal fun EngineState.unavailableVibrators(state: AppState): Set<DeviceId> =
+    state.devices.devices
+        .filter { row ->
+            val max =
+                (row.settings as? DeviceSettings.Vibrator)?.maxLevel?.value ?: return@filter false
+            val owner = owners[row.id] ?: return@filter false
+            owner.linkFault != null || owner.vibrationSteps?.let { it.toLong() * max < 100 } == true
+        }
+        .mapTo(mutableSetOf()) { it.id }
+
 /** No names, bridge identifiers, endpoints or transcripts are sent with these observations. */
 internal fun EngineState.vibrationFacts(state: AppState): JsonObject? {
     val rows =
@@ -20,8 +32,13 @@ internal fun EngineState.vibrationFacts(state: AppState): JsonObject? {
                 it.status == DeviceStatus.Connected && it.membership == RunMembership.NextRun
             else it.id in members
         }
-    val vibrators = rows.filter {
-        ((it.settings as? DeviceSettings.Vibrator)?.maxLevel?.value ?: 0) > 0
+    val vibrators = rows.filter { row ->
+        val max = (row.settings as? DeviceSettings.Vibrator)?.maxLevel?.value ?: 0
+        val owner = owners[row.id]
+        max > 0 &&
+            owner != null &&
+            owner.linkFault == null &&
+            owner.vibrationSteps?.let { it.toLong() * max >= 100 } != false
     }
     val device =
         vibrators.minByOrNull { owners[it.id]?.coarseVibrationSteps ?: Int.MAX_VALUE }
@@ -70,6 +87,11 @@ internal fun EngineState.vibrationFacts(state: AppState): JsonObject? {
                         put("rest_percent", pattern.restPercent)
                         put("rise_percent", pattern.risePercent)
                         put("accent", pattern.accent.name.lowercase())
+                        owner.coarseVibrationSteps?.let { steps ->
+                            val (previewLevels, accentMerged) = pattern.previewCycle(steps, maximum)
+                            if (previewLevels > 0) put("cycle_preview_levels", previewLevels)
+                            if (accentMerged) put("cycle_accent_may_merge", true)
+                        }
                     }
                 }
                 if (device.id in members) {

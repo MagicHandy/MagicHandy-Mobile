@@ -85,6 +85,14 @@ internal class DevicePlayback(
         val model = calibration(ids)
         val plan = withContext(d.dispatchers.io) { compileScore(score, model) } ?: return false
         val current = engine.state.value
+        val hasLinear = ids.any { current.owners[it]?.device?.family != DeviceFamily.Vibrator }
+        val effectiveVibration =
+            when {
+                vibration == null -> null
+                canApplyVibration(ids, vibration) -> vibration
+                hasLinear -> null
+                else -> return false
+            }
         if (
             !admitted() ||
                 isMotionOff() ||
@@ -93,7 +101,6 @@ internal class DevicePlayback(
                 current.vibration !== before.vibration ||
                 (before.members.isEmpty() &&
                     selectedDevices(ui.value, null, null).toSet() != ids) ||
-                (vibration != null && !canApplyVibration(ids, vibration)) ||
                 current.epoch != epoch ||
                 current.members != before.members ||
                 current.owners != before.owners
@@ -101,7 +108,11 @@ internal class DevicePlayback(
             return false
         val request = ScoreRequest(score, source, plan)
         if (before.members.isNotEmpty()) {
-            if (before.journal?.let { engine.selectScore(epoch, it, request, vibration) } != true)
+            if (
+                before.journal?.let {
+                    engine.selectScore(epoch, it, request, effectiveVibration)
+                } != true
+            )
                 return false
             ui.update { state ->
                 val live = engine.state.value
@@ -116,7 +127,7 @@ internal class DevicePlayback(
             return true
         }
         if (engine.state.value.members.isNotEmpty()) return false
-        start(epoch, null, request, only = ids, vibration = vibration)
+        start(epoch, null, request, only = ids, vibration = effectiveVibration)
         return engine.state.value.score === request
     }
 
@@ -249,12 +260,30 @@ internal class DevicePlayback(
         val rows = ui.value.devices.devices
         if (ids.isEmpty())
             return if (
-                rows.any { it.family == DeviceFamily.Vibrator && it.status == DeviceStatus.Lost }
+                rows.none {
+                    it.family != DeviceFamily.Vibrator && it.status == DeviceStatus.Connected
+                } &&
+                    rows.any {
+                        it.family == DeviceFamily.Vibrator && it.status == DeviceStatus.Lost
+                    }
             )
                 StartRefusal.VibratorDisconnected
             else StartRefusal.NoDeviceInRun
         val owners = ids.mapNotNull(live.owners::get)
-        if (owners.size != ids.size) return StartRefusal.NoDeviceInRun
+        if (owners.size != ids.size) {
+            val allVibrators = ids.all { id ->
+                rows.firstOrNull { it.id == id }?.family == DeviceFamily.Vibrator
+            }
+            return if (allVibrators) StartRefusal.VibratorDisconnected
+            else StartRefusal.NoDeviceInRun
+        }
+        if (owners.any { it.linkFault != null }) {
+            return if (
+                owners.any { it.device.family == DeviceFamily.Vibrator && it.linkFault != null }
+            )
+                StartRefusal.VibratorDisconnected
+            else StartRefusal.NoDeviceInRun
+        }
         if (owners.any { it.device.family != DeviceFamily.Vibrator }) return null
         val reasons = owners.map { owner ->
             val row =
@@ -339,18 +368,32 @@ internal class DevicePlayback(
                 ui.update { it.copy(run = it.run.copy(recentChanges = emptyList())) }
                 // Arming the journal suspends. A changed ceiling or lost lease invalidates
                 // the proposal, even if it was playable before the storage write.
-                if (test == null) {
-                    val reason = startRefusal(ids.toSet(), vibration)
-                    if (
-                        reason != null ||
-                            vibration != null && !canApplyVibration(ids.toSet(), vibration)
-                    ) {
-                        engine.stop(null, expected = epoch)
-                        refused(reason ?: StartRefusal.NoDeviceInRun)
-                        return
+                val hasLinear = owners.any { it.device.family != DeviceFamily.Vibrator }
+                val admittedVibration =
+                    if (test != null) vibration
+                    else {
+                        val reason = startRefusal(ids.toSet(), vibration)
+                        if (reason != null) {
+                            engine.stop(null, expected = epoch)
+                            refused(reason)
+                            return
+                        }
+                        when {
+                            vibration == null -> null
+                            canApplyVibration(ids.toSet(), vibration) -> vibration
+                            hasLinear && request != null -> null
+                            else -> {
+                                engine.stop(null, expected = epoch)
+                                refused(StartRefusal.VibratorMuted)
+                                return
+                            }
+                        }
                     }
-                }
-                if (vibration != null && request == null && !engine.vibration(epoch, vibration))
+                if (
+                    admittedVibration != null &&
+                        request == null &&
+                        !engine.vibration(epoch, admittedVibration)
+                )
                     return
                 if (tempo != null || owners.all { it.device.family == DeviceFamily.VacuGlide }) {
                     if (
@@ -365,7 +408,7 @@ internal class DevicePlayback(
                 }
                 if (request != null) {
                     val journal = engine.state.value.journal ?: return
-                    if (!engine.selectScore(epoch, journal, request, vibration)) return
+                    if (!engine.selectScore(epoch, journal, request, admittedVibration)) return
                 }
                 play(epoch, owners, leadId, test != null, PlaybackPosition())
             }

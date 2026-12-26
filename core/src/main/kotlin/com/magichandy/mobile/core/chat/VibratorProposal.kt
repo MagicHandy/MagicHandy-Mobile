@@ -2,6 +2,7 @@ package com.magichandy.mobile.core.chat
 
 import com.magichandy.mobile.core.api.AppState
 import com.magichandy.mobile.core.api.DeviceFamily
+import com.magichandy.mobile.core.api.DeviceId
 import com.magichandy.mobile.core.api.DeviceSettings
 import com.magichandy.mobile.core.api.DeviceStatus
 import com.magichandy.mobile.core.api.RunMembership
@@ -16,7 +17,7 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
-internal fun AppState.vibratorContext(): String {
+internal fun AppState.vibratorContext(unavailableVibrators: Set<DeviceId> = emptySet()): String {
     val rows =
         devices.devices
             .filter { it.membership is RunMembership.InRun }
@@ -25,8 +26,9 @@ internal fun AppState.vibratorContext(): String {
                     it.status == DeviceStatus.Connected && it.membership == RunMembership.NextRun
                 }
             }
-    val hasVibration = rows.any {
-        (it.settings as? DeviceSettings.Vibrator)?.maxLevel?.value?.let { it > 0 } == true
+    val hasVibration = rows.any { row ->
+        val max = (row.settings as? DeviceSettings.Vibrator)?.maxLevel?.value ?: 0
+        max > 0 && row.id !in unavailableVibrators
     }
     if (!hasVibration) return ""
     return if (

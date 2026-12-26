@@ -88,8 +88,9 @@ internal class TimedPlayback(
                         val e = lane.envelope
                         val rest =
                             e.cyclic &&
-                                (slice.vibrationMillis % (e.periodSeconds * 1000)) >=
-                                    e.beatMillis * e.beats
+                                e.restPercent > 0 &&
+                                (slice.vibrationMillis.coerceAtLeast(0) %
+                                    (e.periodSeconds * 1000)) >= e.beatMillis * e.beats
                         lane.feedback.observe(owner.device.id, level.level.value, rest)
                     }
                     if (batch.holdRevision >= 0 && at >= batch.handoffMillis) {

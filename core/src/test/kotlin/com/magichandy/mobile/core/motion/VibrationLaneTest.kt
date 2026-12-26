@@ -6,6 +6,7 @@ import com.magichandy.mobile.core.score.VibrationMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 internal class VibrationLaneTest {
@@ -57,5 +58,16 @@ internal class VibrationLaneTest {
                 0.01,
             )
         }
+    }
+
+    @Test
+    fun `a single beat with trailing rest enters on the rise instead of before the rest`() {
+        val rested = VibrationEnvelope(VibrationMode.Wave, 10, 90, 4.0, beats = 1, restPercent = 50)
+        val prior = VibrationLane(VibrationEnvelope(VibrationMode.Steady, 40, 40, 0.0), 0.seconds)
+        val start = 5.seconds
+        val entered = prior.next(rested, start)
+        val elapsed = (start - entered.since).inWholeMilliseconds
+        assertTrue(elapsed in 0..(rested.beatMillis * rested.risePercent / 100).toLong())
+        assertTrue(rested.level(elapsed + 50, 0.0) >= rested.level(elapsed, 0.0))
     }
 }

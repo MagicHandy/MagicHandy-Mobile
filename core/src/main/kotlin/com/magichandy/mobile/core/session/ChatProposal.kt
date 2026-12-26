@@ -137,7 +137,7 @@ internal class ChatProposal(
                 style = settings.style,
                 persona = persona,
                 recentRequests = recentRequests(state, history.recent),
-                vibrator = state.vibratorContext(),
+                vibrator = state.vibratorContext(captured.unavailableVibrators(state)),
                 vibrationFacts = captured.vibrationFacts(state),
                 tempo = captured.tempo?.plan?.score,
                 previousTempo = captured.previousTempo,

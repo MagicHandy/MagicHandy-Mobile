@@ -18,10 +18,9 @@ import com.magichandy.mobile.core.ports.SavedDevice
 import com.magichandy.mobile.core.ports.StopEvidence
 import com.magichandy.mobile.core.ports.TimedDevice
 import com.magichandy.mobile.core.ports.WriteResult
+import com.magichandy.mobile.core.score.quantizeVibration
 import java.io.IOException
-import kotlin.math.abs
 import kotlin.math.exp
-import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -194,10 +193,5 @@ private constructor(
     }
 }
 
-internal fun quantize(level: Double, steps: Int, last: Int, cap: Double): Int {
-    if (level <= 0 || steps <= 0) return 0
-    val target = level.coerceIn(0.0, 1.0) * steps
-    val nearest = if (last < 0 || abs(target - last) > 0.75) target.roundToInt() else last
-    val top = floor(cap.coerceIn(0.0, 1.0) * steps + 1e-9).toInt()
-    return nearest.coerceIn(minOf(1, top), top)
-}
+internal fun quantize(level: Double, steps: Int, last: Int, cap: Double): Int =
+    quantizeVibration(level, steps, last, cap)

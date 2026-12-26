@@ -2,7 +2,11 @@
 package com.magichandy.mobile.core.score
 
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /** Modes authored by the Advanced contract. Percent values are fractions of the user's ceiling. */
 public enum class VibrationMode {
@@ -88,9 +92,10 @@ public data class VibrationEnvelope(
 
     private fun phrase(elapsedMillis: Long): Double {
         val at = (elapsedMillis % (periodSeconds * 1000)) / beatMillis
-        val beat = at.toInt()
-        if (beat >= beats) return 0.0
-        val phase = at - beat
+        val rawBeat = at.toInt()
+        if (restPercent > 0 && rawBeat >= beats) return 0.0
+        val beat = rawBeat.coerceAtMost(beats - 1)
+        val phase = (at - beat).coerceIn(0.0, 1.0)
         val rise = risePercent / 100.0
         val progress = if (phase < rise) phase / rise else (1 - phase) / (1 - rise)
         val wave = (1 - cos(PI * progress)) / 2
@@ -105,4 +110,67 @@ public data class VibrationEnvelope(
             }
         return shape * peak
     }
+
+    /**
+     * Estimates distinct quantized motor levels in the settled second cycle and whether multi-beat
+     * accents collapse after motor quantization (desktop v1.2, `vibration_entry.go`). Planning
+     * feedback only; the transport still enforces limits and hysteresis at write time.
+     */
+    internal fun previewCycle(steps: Int, maxPercent: Int): Pair<Int, Boolean> {
+        if (!cyclic || steps <= 0 || maxPercent <= 0) return 0 to false
+        val ceiling = maxPercent / 100.0
+        val accented = beats > 1 && accent != VibrationAccent.Even
+        val window = ceil(periodSeconds * 1000).toLong()
+        var fewest = Int.MAX_VALUE
+        var merged = false
+        for (offset in listOf(0L, 25L, 50L, 75L)) {
+            val peaks = IntArray(beats)
+            val seen = HashSet<Int>()
+            var step = -1
+            var ms = offset
+            while (ms < 2 * window) {
+                val drive = level(ms, 0.0)
+                step =
+                    quantizeVibration(
+                        if (drive < 0.02) 0.0 else drive * ceiling,
+                        steps,
+                        step,
+                        ceiling,
+                    )
+                if (ms >= window) {
+                    seen += step
+                    if (accented) {
+                        val phase = ms % window
+                        val i = (phase / beatMillis).toInt()
+                        if (i in 0 until beats) peaks[i] = maxOf(peaks[i], step)
+                    }
+                }
+                ms += 100
+            }
+            fewest = minOf(fewest, seen.size)
+            if (accented && accentCollapsed(peaks)) merged = true
+        }
+        return (if (fewest == Int.MAX_VALUE) 0 else fewest) to merged
+    }
+
+    private fun accentCollapsed(peaks: IntArray): Boolean {
+        for (i in 1 until beats) {
+            when (accent) {
+                VibrationAccent.Build -> if (peaks[i] <= peaks[i - 1]) return true
+                VibrationAccent.Fade -> if (peaks[i] >= peaks[i - 1]) return true
+                VibrationAccent.First -> if (peaks[i] >= peaks[0]) return true
+                VibrationAccent.Even -> Unit
+            }
+        }
+        return false
+    }
+}
+
+/** Quantizes a normalized drive [level] onto a motor with [steps] under [cap] with hysteresis. */
+public fun quantizeVibration(level: Double, steps: Int, last: Int, cap: Double): Int {
+    if (level <= 0 || steps <= 0) return 0
+    val target = level.coerceIn(0.0, 1.0) * steps
+    val nearest = if (last < 0 || abs(target - last) > 0.75) target.roundToInt() else last
+    val top = floor(cap.coerceIn(0.0, 1.0) * steps + 1e-9).toInt()
+    return nearest.coerceIn(minOf(1, top), top)
 }

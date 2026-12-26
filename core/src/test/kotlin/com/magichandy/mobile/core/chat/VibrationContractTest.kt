@@ -6,6 +6,8 @@ import com.magichandy.mobile.core.api.MotionMode
 import com.magichandy.mobile.core.ports.TextMessage
 import com.magichandy.mobile.core.ports.TextRole
 import com.magichandy.mobile.core.score.LayeredScore
+import com.magichandy.mobile.core.score.VibrationAccent
+import com.magichandy.mobile.core.score.VibrationEnvelope
 import com.magichandy.mobile.core.score.VibrationMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -173,6 +175,56 @@ internal class VibrationContractTest {
             assertFailsWith<IllegalArgumentException> {
                 parse("""{"mode":"steady","level_percent":0}""")
             }
+            fun parseNone(pattern: String) =
+                validateProposal(
+                    """{"action":"none","reply":"Ok.","edits":$edits,"vibration":$pattern}""",
+                    ctx,
+                    request,
+                )
+            assertFailsWith<IllegalArgumentException> {
+                parseNone("""{"mode":"steady","level_percent":0}""")
+            }
+            assertFailsWith<IllegalArgumentException> {
+                parseNone("""{"mode":"steady","level_percent":1}""")
+            }
+            assertFailsWith<IllegalArgumentException> {
+                parseNone("""{"mode":"wave","min_percent":0,"max_percent":1,"period_seconds":2}""")
+            }
+            assertEquals(
+                25,
+                parseNone("""{"mode":"steady","level_percent":25}""").vibration?.high,
+            )
+            assertNull(parseNone("null").vibration)
         }
+    }
+
+    @Test
+    fun `cycle preview detects coarse motor flattening and merged multi-beat accents`() {
+        val narrow = VibrationEnvelope(VibrationMode.Wave, 20, 26, 2.0)
+        val (flatLevels, _) = narrow.previewCycle(steps = 10, maxPercent = 50)
+        assertEquals(1, flatLevels)
+        val mergedBuild =
+            VibrationEnvelope(
+                VibrationMode.Wave,
+                10,
+                30,
+                4.0,
+                beats = 4,
+                accent = VibrationAccent.Build,
+            )
+        val (_, collapsed) = mergedBuild.previewCycle(steps = 10, maxPercent = 30)
+        assertTrue(collapsed)
+        val clearBuild =
+            VibrationEnvelope(
+                VibrationMode.Wave,
+                10,
+                100,
+                4.0,
+                beats = 3,
+                accent = VibrationAccent.Build,
+            )
+        val (distinctLevels, clearMerged) = clearBuild.previewCycle(steps = 20, maxPercent = 100)
+        assertTrue(distinctLevels > 3)
+        assertFalse(clearMerged)
     }
 }

@@ -81,16 +81,23 @@ internal fun VibrationLane?.next(
         level = envelope.level(elapsed, 0.0)
         slope = envelope.level(elapsed + 10, 0.0) - level
     }
-    // Search one beat at edit time. Never skip the opening accent of a new group.
+    // Search one beat at edit time. Never skip the opening peak of a multi-beat or rested group.
     val span =
-        if (pattern.beats > 1) pattern.beatMillis * pattern.risePercent / 100
+        if (pattern.beats > 1 || pattern.restPercent > 0)
+            pattern.beatMillis * pattern.risePercent / 100
         else pattern.beatMillis
     val offset =
         (0..256).minBy { step ->
             val at = (step * span / 256).toLong()
             val value = pattern.level(at, 0.0)
             val delta = pattern.level(at + 10, 0.0) - value
-            abs(value - level) + if (delta * slope < 0) 0.01 else 0.0
+            val directionPenalty =
+                when {
+                    delta * slope < 0 -> 0.01
+                    slope == 0.0 && delta < 0 -> 0.005
+                    else -> 0.0
+                }
+            abs(value - level) + directionPenalty
         }
     return VibrationLane(pattern, now - (offset * span / 256).toLong().milliseconds)
 }

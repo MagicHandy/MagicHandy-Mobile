@@ -72,7 +72,7 @@ internal class AutopilotTurns(
                 standingHold = standing,
                 envelope = devices.playback.planningEnvelope(e.members),
                 local = m.info.provider in ChatProposal.localProviders,
-                vibrator = state.vibratorContext(),
+                vibrator = state.vibratorContext(e.unavailableVibrators(state)),
                 vibrationFacts = e.vibrationFacts(state),
                 tempo = e.tempo?.plan?.score,
                 previousTempo = e.previousTempo,
