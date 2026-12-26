@@ -96,6 +96,8 @@ internal fun validateProposal(raw: String, c: TurnContext, request: ModelRequest
             c.maximum >= c.minimum &&
             ((action == "update" && c.running) || (action == "start" && !c.running))
     )
+    if (action == "start" && c.vibrator == "/vibrator-only" && vibration != null)
+        require(vibration.canStartSolo)
     val next =
         when (val base = c.base) {
             is LayeredScore -> base.edited(edits)

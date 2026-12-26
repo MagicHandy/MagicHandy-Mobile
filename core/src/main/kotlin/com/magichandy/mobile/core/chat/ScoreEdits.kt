@@ -24,9 +24,15 @@ import kotlinx.serialization.json.put
 internal fun JsonElement.editGroups(): JsonObject {
     if (this is JsonObject) return this
     val result = mutableMapOf<String, JsonElement>()
-    for (group in jsonArray) for ((key, value) in group.jsonObject) require(
-        result.put(key, value) == null
-    )
+    for (group in jsonArray) for ((key, value) in group.jsonObject) {
+        val previous = result[key]
+        if (previous == null) result[key] = value
+        else {
+            require(key == "controls" || key == "change_by")
+            require(previous.jsonObject.keys.none { it in value.jsonObject })
+            result[key] = JsonObject(previous.jsonObject + value.jsonObject)
+        }
+    }
     return JsonObject(result)
 }
 
@@ -71,14 +77,44 @@ private fun operation(old: JsonElement?, v: JsonElement): JsonElement {
 
 internal fun LayeredScore.edited(edits: JsonObject): LayeredScore {
     val values = toJson().toMutableMap()
-    val controls = edits["controls"]?.jsonObject.orEmpty() + edits["range"]?.jsonObject.orEmpty()
-    for ((k, v) in controls) values[k] = operation(values[k], v)
-    for ((k, v) in edits["change_by"]?.jsonObject.orEmpty()) {
-        require(k !in controls)
-        values[k] =
-            JsonPrimitive(Math.addExact(values.getValue(k).jsonPrimitive.int, v.jsonPrimitive.int))
+    val controls = edits["controls"]?.jsonObject.orEmpty()
+    val range = edits["range"]?.jsonObject.orEmpty()
+    require(controls.keys.none { it in range })
+    val absolute = controls + range
+    val deltas = edits["change_by"]?.jsonObject.orEmpty()
+    for ((key, delta) in deltas) {
+        val target =
+            JsonPrimitive(
+                Math.addExact(values.getValue(key).jsonPrimitive.int, delta.jsonPrimitive.int)
+            )
+        if (key in absolute) {
+            require(
+                key == "speed_percent" ||
+                    groups.isEmpty() && key in setOf("min_percent", "max_percent")
+            )
+            require(absolute[key] == target)
+        }
+        values[key] = target
     }
-    edits["speed_percent"]?.let { values["speed_percent"] = operation(values["speed_percent"], it) }
+    for ((k, v) in absolute) values[k] = operation(values[k], v)
+    edits["speed_percent"]?.let {
+        require("speed_percent" !in absolute && "speed_percent" !in deltas)
+        values["speed_percent"] = operation(values["speed_percent"], it)
+    }
+    // A one-ended range edit can narrow the old stroke widths. Never repair an explicit width.
+    if (
+        groups.isEmpty() &&
+            "stroke_width" !in edits &&
+            listOf("min_percent", "max_percent").any { it in absolute || it in deltas }
+    ) {
+        val width =
+            values.getValue("max_percent").jsonPrimitive.int -
+                values.getValue("min_percent").jsonPrimitive.int
+        require(width >= 10)
+        for (key in listOf("range_floor_percent", "range_ceiling_percent")) values[key]?.let {
+            values[key] = JsonPrimitive(minOf(width, it.jsonPrimitive.int))
+        }
+    }
     val geometry =
         edits.word("geometry")
             ?: edits.word("composition")?.takeIf { it == "full_band" || it == "full_slider" }
@@ -101,16 +137,22 @@ internal fun LayeredScore.edited(edits: JsonObject): LayeredScore {
     }
     if (geometry != null) values.remove("phrase")
     if (edits["evolve"] == JsonPrimitive(true)) values["seed"] = JsonPrimitive(freshSeed().toLong())
-    edits["remove_layers"]?.jsonArray?.forEach { axes.remove(it.jsonPrimitive.content) }
+    val touched = mutableSetOf<String>()
+    edits["remove_layers"]?.jsonArray?.forEach {
+        require(touched.add(it.jsonPrimitive.content))
+        axes.remove(it.jsonPrimitive.content)
+    }
     val layerEdit = edits["layers"]
     if (layerEdit is JsonArray)
         for (entry in layerEdit) {
             val obj = entry.jsonObject
             val axis = requireNotNull(obj.word("axis"))
+            require(touched.add(axis))
             updateLayer(axes, axis, obj)
         }
     if (layerEdit is JsonObject)
         for ((axis, v) in layerEdit.entries.sortedBy { it.key == "pace" }) {
+            require(touched.add(axis))
             val op = v.jsonObject
             when (op.word("op")) {
                 "remove" -> axes.remove(axis)
