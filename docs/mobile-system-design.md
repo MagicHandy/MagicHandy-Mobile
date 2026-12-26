@@ -205,11 +205,25 @@ A Stop can jump ahead of queued operations and retire a stalled generation.
 
 ### 3.4 Cloud refill and motion evidence
 
-A single interactive Handy Cloud run refills its accepted stream with a target of 2.5 seconds of motion remaining. Its scheduler adds observed command latency, capped at one second, and recent coroutine wake-up lateness. Committed points keep their timestamps when a person changes pace. Test motor keeps its original finite deadline.
+An interactive Handy Cloud run with a single buffered owner refills with a target of 2.5 seconds remaining, including when its only companions are timed vibrators. The sampler may defer an unsent final probe only after a mandatory point has covered the required tail. Every transmitted leg still passes the velocity and interpolation checks. Its scheduler adds observed command latency, capped at one second, and recent coroutine wake-up lateness. Committed points keep their timestamps when a person changes pace. Test motor keeps its original finite deadline.
 
 Chat and Live show when the engine ends a run because the buffer emptied, the device paused, or delivery became uncertain. App settings → Data retains the latest motion fault across runs. Its confirmed, unconfirmed and pending counts belong to that run’s Stop. A direct Stop still fences output before diagnostics or storage run.
 
-The shipping Cloud transport stops on starvation. Its recovery path can be exercised with a verified test owner. Continuation requires an accepted append with matching stream and tail, a correlated device playhead and the same active owner. A four-second deadline, a fifth episode within a minute, an implausible clock or an external pause ends the run. Enabling this on production firmware requires the owner-operated check in the [desktop port plan](reviews/2026-12-03-desktop-port-plan.md).
+A confirmed removal of the selected Intiface device and the loss of its bridge session have separate notices with a route to Devices. A new device at a reused index invalidates the old lease without proving removal. All three cases stop the entire run. A bridge acknowledgement alone leaves Stop unconfirmed.
+
+The shipping Cloud transport stops on starvation. Linked runs never attempt automatic recovery. Its recovery path can be exercised with a verified test owner. Continuation requires an accepted append with matching stream and tail, a correlated device playhead and the same active owner. A four-second deadline, a fifth episode within a minute, an implausible clock or an external pause ends the run. Enabling this on production firmware requires the owner-operated check in the [desktop port plan](reviews/2026-12-03-desktop-port-plan.md).
+
+### 3.5 Vibration and Autopilot
+
+Before a solo start, the session checks the selected owner, test status, saved Max and whether any motor step is reachable. It checks again after arming the journal. A combined target commits the score and vibration in one engine state change. A compact Chat level of zero silences vibration while the linear timeline continues. Null preserves the current assignment. Positive levels scale Follow within Max.
+
+Advanced wave and pulse patterns can group one to six beats with a rise time, accents and a trailing rest at the requested minimum. Each beat has at least half a second of active time. Identical assignments preserve phase. An explicit restart begins at the first beat. Final motor quantization and Max enforcement stay in the transport. The planner can see a bounded summary of positive output plateaus excluding rests.
+
+New Layered scores use 4% pace variation and 8% pace layer depth. Saved and explicitly authored values stay intact. Shared Advanced Layered planning can see up to six settings paired with estimated mean speed from the matching accepted loop, including changes made through Chat. These estimates describe the commanded curve and exclude transitions.
+
+For Advanced continuous motion, any frequency level permits an explicit interval of 4 to 300 seconds after application. The level supplies the usual window and fallback. The scheduler prepares one upcoming change and never catches up missed intervals. Other capability levels, native Tempo and spoken check-ins retain their schedules. A four-second interval can schedule 15 decisions per minute.
+
+Only continuous ChatGPT motion plans have a 45-second deadline and decoded limits of 8,192 UTF-8 bytes and 256 consecutive whitespace bytes. An active local Simple or Intermediate planner may receive one semantic correction with the same schema and admitted history. Rejection retains the running target. Repeated invalid decisions show the retry delay. Automatic holds still require separate permission and a ready reasoning planner. The person can always select Return during a moving hold.
 
 ## 4. Network resilience
 
