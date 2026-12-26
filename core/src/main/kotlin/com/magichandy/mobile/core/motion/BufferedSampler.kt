@@ -82,15 +82,13 @@ internal class BufferedSampler(
         if (fit == BufferedFit.Precise || plan !is ContinuousPath || !plan.usesWireTiming) {
             return span(0, reference.lastIndex, previous, precisePositionTolerance)
         }
-        val whole = plan.sparsePositionTolerance(reference.first().timeMillis, end)
-        if (whole > precisePositionTolerance) return span(0, reference.lastIndex, previous, whole)
 
-        // A precise joining stroke can share a lookahead with several ordinary reversals.
-        // Split only where the tolerance changes and keep the shared, mandatory endpoint once.
+        // Split only where the per-stroke or transition tolerance changes and keep the shared
+        // mandatory endpoint once (desktop v1.5.0 ADR 0083 sampling_policy.go).
         return buildList {
             var first = 0
             var anchor = 0
-            var tolerance = whole
+            var tolerance = precisePositionTolerance
             for (i in 1..reference.lastIndex) {
                 val at = reference[i].timeMillis
                 if (i != reference.lastIndex && at !in pinned) continue

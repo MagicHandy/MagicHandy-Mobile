@@ -38,13 +38,24 @@ internal class TimingTest {
         val t = Timing(Random(42))
         for (i in 1..8) {
             val level = ChangeFrequency(i)
-            for (s in listOf(4, 21, 300)) assertEquals(
+            for (s in listOf(2, 4, 21, 300)) assertEquals(
                 s.toLong(),
                 t.motion(level, "normal", s, true).inWholeSeconds,
             )
+            assertEquals(2L, t.motion(level, "normal", 1, true).inWholeSeconds)
             assertTrue(
                 t.motion(level, "normal", null, true).inWholeSeconds.toInt() in t.window(level)
             )
+        }
+    }
+
+    @Test
+    fun `brief return delays jitter within two to fifteen seconds`() {
+        val t = Timing(Random(17))
+        repeat(100) {
+            assertEquals(2L, t.returnAfter(1).inWholeSeconds)
+            assertTrue(t.returnAfter(6).inWholeSeconds in 5L..7L)
+            assertEquals(15L, t.returnAfter(30).inWholeSeconds)
         }
     }
 }

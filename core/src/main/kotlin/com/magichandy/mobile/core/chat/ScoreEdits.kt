@@ -172,9 +172,13 @@ internal fun LayeredScore.edited(edits: JsonObject): LayeredScore {
             }
         }
     values["layers"] = JsonArray(axes.values.map { it.toJson() })
-    return JsonObject(values).layeredScore().also { result ->
-        if (geometry != null) validateGeometry(result, geometry)
-    }
+    val parsed = JsonObject(values).layeredScore()
+    val result =
+        if (parsed.paceVariation > 0 && parsed.paceVariation != paceVariation)
+            parsed.copy(paceCentered = true)
+        else parsed
+    if (geometry != null) validateGeometry(result, geometry)
+    return result
 }
 
 private fun validateGeometry(score: LayeredScore, geometry: String) {

@@ -11,6 +11,8 @@ internal class ContinuousPlan(
     val periodMillis: Long,
     override val maximumVelocity: Double,
     override val accelerationBound: Double,
+    /** Top Speed this plan may breathe up to; 0 when its pace never depends on Top Speed. */
+    val paceLimit: Int = 0,
 ) : ContinuousPath {
     private val starts =
         LongArray(legs.size + 1).apply {
@@ -40,16 +42,18 @@ internal class ContinuousPlan(
     val peakTravelPerSecond: Double by lazy {
         legs.maxOf { it.peaks.velocity } * 1000 * duration / periodMillis
     }
-    // Desktop Original Handy Cloud audition. Small authored strokes keep a tighter error budget.
-    private val sparseTolerance =
-        legs
-            .map { abs(it.states.last().position - it.states.first().position) }
-            .filter { it > 0.0 }
-            .minOrNull()
-            ?.let { (it * 0.12).coerceIn(precisePositionTolerance, 3.0) }
-            ?: precisePositionTolerance
 
-    override fun sparsePositionTolerance(start: Long, end: Long): Double = sparseTolerance
+    // Desktop v1.5.0 ADR 0083: each stroke keeps its own sparse budget (12% of span, 0.3..3.0),
+    // so one short stroke does not densify every broad stroke in the loop.
+    override fun sparsePositionTolerance(start: Long, end: Long): Double {
+        val mid = start + (end - start) / 2
+        val time = phaseAt(mid) * duration
+        val found = starts.binarySearch(time.toLong())
+        val i = (if (found >= 0) found else -found - 2).coerceIn(0, legs.lastIndex)
+        val span = abs(legs[i].states.last().position - legs[i].states.first().position)
+        return if (span > 0.0) (span * 0.12).coerceIn(precisePositionTolerance, 3.0)
+        else precisePositionTolerance
+    }
 
     private val knots =
         LongArray(starts.size) { (starts[it].toDouble() / duration * periodMillis).roundToLong() }
@@ -105,7 +109,12 @@ internal class ContinuousPlan(
     }
 
     companion object {
-        fun prepared(legs: List<StrokeCurve>, rate: Double, budget: StrokeBudget): ContinuousPlan {
+        fun prepared(
+            legs: List<StrokeCurve>,
+            rate: Double,
+            budget: StrokeBudget,
+            paceLimit: Int = 0,
+        ): ContinuousPlan {
             val duration = legs.sumOf { it.duration }
             val peaks = legs.fold(CurvePeaks(0.0, 0.0, 0.0)) { acc, c -> acc.include(c.peaks) }
             val travel = legs.sumOf { abs(it.states.last().position - it.states.first().position) }
@@ -125,6 +134,7 @@ internal class ContinuousPlan(
                 period,
                 budget.maximumVelocity,
                 maxOf(7500.0, peaks.acceleration * scale * scale * 1e6),
+                paceLimit,
             )
         }
     }

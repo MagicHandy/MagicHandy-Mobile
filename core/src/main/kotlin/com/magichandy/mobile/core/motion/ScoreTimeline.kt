@@ -36,6 +36,8 @@ internal class ScoreTimeline(
     private var sections: List<PathSection> =
         position.frozen?.sections ?: listOf(PathSection(0, manual, 0))
     @Volatile private var selected: SemanticScore? = position.frozen?.score
+    private var selectedPaceLimit: Int =
+        (position.frozen?.sections?.lastOrNull()?.path as? ContinuousPlan)?.paceLimit ?: 0
     var handoffMillis: Long = 0
         private set
 
@@ -203,12 +205,21 @@ internal class ScoreTimeline(
         val desired =
             if (hold != null) fitted?.first ?: throw HoldUnavailable()
             else request.score.atSpeed(speed)
-        if (desired != selected) {
+        val paceTightened =
+            hold == null &&
+                desired is LayeredScore &&
+                desired.paceCentered &&
+                desired.paceVariation > 0 &&
+                selectedPaceLimit > limits.topSpeed.value
+        if (desired != selected || paceTightened) {
             val plan =
                 if (hold != null) requireNotNull(fitted).second
-                else if (desired == request.score) request.prepared
-                else compileScore(desired, model) ?: return null
-            if (!install(desired, plan, unsent, played)) return null
+                else if (
+                    desired == request.score && request.prepared.paceLimit <= limits.topSpeed.value
+                )
+                    request.prepared
+                else compileScore(desired, model, limits.topSpeed.value) ?: return null
+            if (!install(desired, plan, unsent, played, force = paceTightened)) return null
         }
         return ManualTarget(
             Percent(desired.speed),
@@ -226,11 +237,18 @@ internal class ScoreTimeline(
         return AppliedPace(request, plan.fittedSpeed(model))
     }
 
-    fun install(score: SemanticScore, plan: ContinuousPlan, unsent: Long, played: Long): Boolean {
-        if (score == selected) return true
+    fun install(
+        score: SemanticScore,
+        plan: ContinuousPlan,
+        unsent: Long,
+        played: Long,
+        force: Boolean = false,
+    ): Boolean {
+        if (!force && score == selected) return true
         if (unsent == 0L && selected == null) {
             sections = listOf(PathSection(0, plan, 0))
             selected = score
+            selectedPaceLimit = plan.paceLimit
             return true
         }
         val turns = knotTimes(unsent, unsent + 60_000).sorted().take(3)
@@ -259,6 +277,7 @@ internal class ScoreTimeline(
                     previous.subList(minOf(fromIndex, upto), upto + 1).filter { it.start < at } +
                         join
                 selected = score
+                selectedPaceLimit = plan.paceLimit
                 return true
             }
         }

@@ -790,5 +790,5 @@
     <string name="start_vibration_zero">El vibrador no puede iniciarse en cero. Revisa el nivel y el máximo en Dispositivos.</string>
     <string name="start_vibration_step">El máximo es inferior a un paso del motor. Revisa los ajustes del vibrador.</string>
     <string name="auto_plan_retry">No hay un plan de movimiento válido. Nuevo intento en %1$d s.</string>
-    <string name="auto_frequency_advanced">Los niveles altos favorecen cambios frecuentes. Avanzado puede elegir de 4 segundos a 5 minutos en cualquier nivel. Los intervalos cortos consumen más solicitudes.</string>
+    <string name="auto_frequency_advanced">Los niveles altos favorecen cambios frecuentes. Avanzado puede elegir de 2 segundos a 5 minutos en cualquier nivel. Los intervalos cortos consumen más solicitudes.</string>
 </resources>

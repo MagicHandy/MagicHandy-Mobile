@@ -82,6 +82,7 @@ internal data class PlanningSchema(
     val solo: Boolean,
     val directional: Boolean,
     val advancedPlan: Boolean,
+    val briefChanges: Boolean,
     val advancedLayeredPlan: Boolean,
     val compactGroups: Boolean,
 ) {
@@ -90,10 +91,12 @@ internal data class PlanningSchema(
             val advanced = c.level == CapabilityLevel.Advanced
             val active = c.mode == MotionMode.Layered || c.mode == MotionMode.Simple
             val plan = purpose == "plan" || purpose == "plan-local"
+            val advancedPlan = advanced && active && plan
+            val soloVibrator = c.vibrator == "/vibrator-only"
             return PlanningSchema(
                 phrases =
                     advanced && active && c.vibrator.isNotEmpty() && !c.paused && purpose != "talk",
-                solo = !c.running && c.vibrator == "/vibrator-only",
+                solo = !c.running && soloVibrator,
                 directional =
                     advanced &&
                         c.mode == MotionMode.Layered &&
@@ -104,12 +107,9 @@ internal data class PlanningSchema(
                         !c.autopilot &&
                         purpose == null &&
                         c.language.tag() == "en",
-                advancedPlan = advanced && active && plan,
-                advancedLayeredPlan =
-                    advanced &&
-                        c.mode == MotionMode.Layered &&
-                        plan &&
-                        c.vibrator != "/vibrator-only",
+                advancedPlan = advancedPlan,
+                briefChanges = advancedPlan && !soloVibrator,
+                advancedLayeredPlan = advancedPlan && c.mode == MotionMode.Layered && !soloVibrator,
                 compactGroups = !advanced && c.local && c.mode == MotionMode.Layered && plan,
             )
         }
@@ -135,11 +135,15 @@ internal data class PlanningSchema(
             )
         if (advancedPlan) {
             append(
-                "\nChoose next_check_seconds from 4 to 300 after application. Treat the usual frequency window as a preference. A hold keeps the current pattern."
+                "\nChoose next_check_seconds from 2 to 300 after application. Treat the usual frequency window as a preference. A hold keeps the current pattern."
             )
+            if (briefChanges)
+                append(
+                    " Also return \"return_after_seconds\": 0 keeps this change until your next decision; 2 to 15 plays it briefly, then what is playing now comes back by itself for the rest of next_check_seconds (a quick accent, burst, or dip that climbs back). Use it when the moment suits, not as a routine."
+                )
             if (advancedLayeredPlan)
                 append(
-                    " When recent_pace_oldest_first is present, compare setting against fitted_mean travel, avoid compounding slowdowns, and do not repeat a one-time chat adjustment on later turns."
+                    " Judge changes by mean travel: when recent_pace_oldest_first is present, compare setting against fitted_mean travel, treat a requested increase as the pace to come back to (a dip that climbs again is natural, a slow drift down is not), and avoid compounding slowdowns. pace_variation_percent breathes around the speed without lowering its average. For a smooth wave of longer and shorter strokes use manual, unequal stroke_width bounds and {\"layers\":{\"range\":{\"op\":\"edit\",\"value\":{\"shape\":\"wave\",\"amount_percent\":100}}}}."
                 )
         }
     }
@@ -179,8 +183,15 @@ internal data class PlanningSchema(
         if (edits != null) {
             if (advancedPlan) {
                 updated["next_check_seconds"] =
-                    schema("""{"type":"integer","minimum":4,"maximum":300}""")
+                    schema("""{"type":"integer","minimum":2,"maximum":300}""")
                 val key = JsonPrimitive("next_check_seconds")
+                if (required == null) required = mutableListOf(key)
+                else if (key !in required) required.add(key)
+            }
+            if (briefChanges) {
+                updated["return_after_seconds"] =
+                    schema("""{"type":"integer","minimum":0,"maximum":15}""")
+                val key = JsonPrimitive("return_after_seconds")
                 if (required == null) required = mutableListOf(key)
                 else if (key !in required) required.add(key)
             }

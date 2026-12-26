@@ -53,6 +53,7 @@ internal data class Decision(
     val tempo: TempoScore? = null,
     val air: Int = 0,
     val holdControl: String? = null,
+    val returnAfter: Int? = null,
 )
 
 /** What a planning request came to. */
@@ -80,6 +81,10 @@ internal data class PlanFacts(
     val allowHolds: Boolean = false,
     val usualWindow: IntRange? = null,
     val recentPace: JsonArray? = null,
+    val recentChecks: List<Pair<Int, Int>> = emptyList(),
+    val fittedTrendNote: String? = null,
+    val strokePaceNote: String? = null,
+    val fullBuildupNote: String? = null,
 ) {
     fun text() = buildJsonObject {
         put("elapsed_seconds", elapsed.inWholeSeconds)
@@ -90,6 +95,20 @@ internal data class PlanFacts(
             )
         }
         recentPace?.let { put("recent_pace_oldest_first", it) }
+        if (recentChecks.isNotEmpty())
+            put(
+                "recent_checks_oldest_first",
+                JsonArray(
+                    recentChecks.map { (check, ret) ->
+                        JsonPrimitive(
+                            if (ret > 0) "$check (a change that returned after $ret)" else "$check"
+                        )
+                    }
+                ),
+            )
+        fittedTrendNote?.let { put("pace_trend_note", it) }
+        strokePaceNote?.let { put("stroke_pace_note", it) }
+        fullBuildupNote?.let { put("full_buildup_note", it) }
         put("seconds_at_current_phrase", unchanged.inWholeSeconds)
         put("consecutive_holds", holds)
         put("recent_speeds_oldest_first", JsonArray(speeds.map(::JsonPrimitive)))
@@ -218,18 +237,28 @@ private fun parsePlan(
     require(score == null || score.speed in context.minimum..context.maximum)
     val speech = reply.word("reply").orEmpty().trim()
     require(speech.length <= 12000)
+    val appliedScore =
+        score
+            ?: context.base.takeIf {
+                !context.running && facts.purpose == "plan" && context.mode != MotionMode.Tempo
+            }
+    val returnAfter =
+        reply["return_after_seconds"]?.jsonPrimitive?.intOrNull?.takeIf {
+            it in 2..15 &&
+                context.running &&
+                appliedScore != null &&
+                appliedScore != context.current
+        }
     return Planned.Step(
         Decision(
-            score
-                ?: context.base.takeIf {
-                    !context.running && facts.purpose == "plan" && context.mode != MotionMode.Tempo
-                },
+            appliedScore,
             speech,
             reply.word("next") ?: "normal",
             reply["next_check_seconds"]?.jsonPrimitive?.intOrNull,
             vibration,
             if (context.mode == MotionMode.Tempo) tempoProposal(reply, context).first else null,
             reply["air_steps"]?.jsonPrimitive?.intOrNull ?: 0,
+            returnAfter = returnAfter,
         )
     )
 }

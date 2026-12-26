@@ -1,5 +1,6 @@
 package com.magichandy.mobile.transport.simulated
 
+import com.magichandy.mobile.core.CoreDispatchers
 import com.magichandy.mobile.core.api.AutopilotStatus
 import com.magichandy.mobile.core.api.Banner
 import com.magichandy.mobile.core.api.CapabilityLevel
@@ -16,18 +17,26 @@ import com.magichandy.mobile.core.api.UserIntent
 import com.magichandy.mobile.core.ports.DeviceDirectory
 import com.magichandy.mobile.core.ports.DeviceTransport
 import com.magichandy.mobile.core.ports.ModelRequest
+import com.magichandy.mobile.core.ports.NetworkState
 import com.magichandy.mobile.core.ports.StructuredProvider
 import com.magichandy.mobile.core.ports.TextResult
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -120,7 +129,7 @@ internal class PlannerAdmissionTest {
                         requests += request
                         if (requests.size == 1) delay(9000)
                         return TextResult.Completed(
-                            """{"edits":{},"reply":"","next_check_seconds":4}"""
+                            """{"edits":{},"reply":"","next_check_seconds":4,"return_after_seconds":0}"""
                         )
                     }
                 }
@@ -318,11 +327,11 @@ internal class PlannerAdmissionTest {
                         return when (requests.size) {
                             1 ->
                                 TextResult.Completed(
-                                    """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":30}}},"reply":"","next_check_seconds":4}"""
+                                    """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":30}}},"reply":"","next_check_seconds":4,"return_after_seconds":0}"""
                                 )
                             else ->
                                 TextResult.Completed(
-                                    """{"edits":{},"reply":"","next_check_seconds":15}"""
+                                    """{"edits":{},"reply":"","next_check_seconds":15,"return_after_seconds":0}"""
                                 )
                         }
                     }
@@ -341,7 +350,527 @@ internal class PlannerAdmissionTest {
             assertTrue("\"setting\":30" in facts)
             assertTrue("\"setting\":40" in facts)
             assertTrue("\"from_chat\":true" in facts)
+            assertTrue("stroke_pace_note" in facts)
             f.core.emergencyStop(StopSource.AppFooter)
+            f.scope.cancel()
+        }
+
+    @Test
+    fun `brief return_after_seconds accent returns automatically without another model call`() =
+        runTest {
+            val requests = mutableListOf<ModelRequest>()
+            val peer =
+                object : StructuredProvider by SimulatedModelProvider() {
+                    override suspend fun plan(request: ModelRequest): TextResult {
+                        requests += request
+                        return when (requests.size) {
+                            1 ->
+                                TextResult.Completed(
+                                    """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":25}}},"reply":"","next_check_seconds":10,"return_after_seconds":0}"""
+                                )
+                            2 ->
+                                TextResult.Completed(
+                                    """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":55}}},"reply":"","next_check_seconds":20,"return_after_seconds":4}"""
+                                )
+                            else ->
+                                TextResult.Completed(
+                                    """{"edits":{},"reply":"","next_check_seconds":20,"return_after_seconds":0}"""
+                                )
+                        }
+                    }
+                }
+            val f = DebugFixture(this) { it.copy(provider = { peer }) }
+            f.onboard()
+            f.connect(DeviceId("handy"))
+            f.send(UserIntent.StartAutopilot)
+            advanceTimeBy(11_500)
+            assertEquals(2, requests.size)
+            assertEquals(55, f.core.state.value.run.commandedPace?.value)
+            advanceTimeBy(6_000)
+            // Returned automatically to 25 without issuing a 3rd model request before the comeback!
+            assertEquals(25, f.core.state.value.run.commandedPace?.value)
+            assertTrue(requests.size >= 3)
+            val thirdFacts = requests[2].messages.last().text
+            assertTrue("returned after 4" in thirdFacts)
+            f.core.emergencyStop(StopSource.AppFooter)
+            f.scope.cancel()
+        }
+
+    @Test
+    fun `asking chat to stay unchanged keeps a brief Autopilot change instead of returning`() =
+        runTest {
+            val requests = mutableListOf<ModelRequest>()
+            val peer =
+                object : StructuredProvider by SimulatedModelProvider() {
+                    override suspend fun complete(
+                        request: ModelRequest,
+                        preview: (String) -> Unit,
+                    ): TextResult =
+                        TextResult.Completed(
+                            """{"action":"none","basis":"Keep exact motion.","edits":{},"stay_unchanged":true,"reply":"Keeping this exact pace."}"""
+                        )
+
+                    override suspend fun plan(request: ModelRequest): TextResult {
+                        requests += request
+                        return when (requests.size) {
+                            1 ->
+                                TextResult.Completed(
+                                    """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":25}}},"reply":"","next_check_seconds":5,"return_after_seconds":0}"""
+                                )
+                            2 ->
+                                TextResult.Completed(
+                                    """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":55}}},"reply":"","next_check_seconds":20,"return_after_seconds":5}"""
+                                )
+                            else ->
+                                TextResult.Completed(
+                                    """{"edits":{},"reply":"","next_check_seconds":20,"return_after_seconds":0}"""
+                                )
+                        }
+                    }
+                }
+            val f = DebugFixture(this) { it.copy(provider = { peer }) }
+            f.onboard()
+            f.connect(DeviceId("handy"))
+            f.send(UserIntent.StartAutopilot)
+            advanceTimeBy(6_500)
+            assertEquals(55, f.core.state.value.run.commandedPace?.value)
+            f.send(UserIntent.SendMessage("Keep it right here."))
+            advanceTimeBy(10_000)
+            assertEquals(55, f.core.state.value.run.commandedPace?.value)
+            f.core.emergencyStop(StopSource.AppFooter)
+            f.scope.cancel()
+        }
+
+    @Test
+    fun `Edge pressed during a brief change returns to the interrupted motion`() = runTest {
+        val requests = mutableListOf<ModelRequest>()
+        val peer =
+            object : StructuredProvider by SimulatedModelProvider() {
+                override suspend fun plan(request: ModelRequest): TextResult {
+                    requests += request
+                    return when (requests.size) {
+                        1 ->
+                            TextResult.Completed(
+                                """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":28}}},"reply":"","next_check_seconds":5,"return_after_seconds":0}"""
+                            )
+                        2 ->
+                            TextResult.Completed(
+                                """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":60}}},"reply":"","next_check_seconds":20,"return_after_seconds":8}"""
+                            )
+                        else ->
+                            TextResult.Completed(
+                                """{"edits":{},"reply":"","next_check_seconds":20,"return_after_seconds":0}"""
+                            )
+                    }
+                }
+            }
+        val f = DebugFixture(this) { it.copy(provider = { peer }) }
+        f.onboard()
+        f.connect(DeviceId("handy"))
+        f.send(UserIntent.StartAutopilot)
+        advanceTimeBy(6_500)
+        assertEquals(60, f.core.state.value.run.commandedPace?.value)
+        f.send(UserIntent.SetEdge(true))
+        advanceTimeBy(8_000)
+        assertEquals(RunPhase.Edging, f.core.state.value.run.phase)
+        assertEquals(28, f.core.state.value.run.hold?.returnPace?.value)
+        f.send(UserIntent.SetEdge(false))
+        advanceTimeBy(8_000)
+        assertEquals(RunPhase.Playing, f.core.state.value.run.phase)
+        assertEquals(28, f.core.state.value.run.commandedPace?.value)
+        f.core.emergencyStop(StopSource.AppFooter)
+        f.scope.cancel()
+    }
+
+    @Test
+    fun `Pause freezes a pending brief change and Stop discards it`() = runTest {
+        val requests = mutableListOf<ModelRequest>()
+        val peer =
+            object : StructuredProvider by SimulatedModelProvider() {
+                override suspend fun plan(request: ModelRequest): TextResult {
+                    requests += request
+                    return when (requests.size) {
+                        1 ->
+                            TextResult.Completed(
+                                """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":25}}},"reply":"","next_check_seconds":5,"return_after_seconds":0}"""
+                            )
+                        2 ->
+                            TextResult.Completed(
+                                """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":55}}},"reply":"","next_check_seconds":25,"return_after_seconds":6}"""
+                            )
+                        else ->
+                            TextResult.Completed(
+                                """{"edits":{},"reply":"","next_check_seconds":20,"return_after_seconds":0}"""
+                            )
+                    }
+                }
+            }
+        val f = DebugFixture(this) { it.copy(provider = { peer }) }
+        f.onboard()
+        f.connect(DeviceId("handy"))
+        f.send(UserIntent.StartAutopilot)
+        advanceTimeBy(6_000)
+        assertEquals(55, f.core.state.value.run.commandedPace?.value)
+        f.send(UserIntent.PauseMotion)
+        advanceTimeBy(12_000)
+        assertEquals(RunPhase.Paused, f.core.state.value.run.phase)
+        f.send(UserIntent.ResumeMotion)
+        advanceTimeBy(2_000)
+        // Still on the brief accent after resuming; paused duration postponed the comeback.
+        assertEquals(55, f.core.state.value.run.commandedPace?.value)
+        advanceTimeBy(7_000)
+        assertEquals(25, f.core.state.value.run.commandedPace?.value)
+        f.core.emergencyStop(StopSource.AppFooter)
+        f.scope.cancel()
+    }
+
+    @Test
+    fun `a brief change still returns on time when the planner goes offline`() = runTest {
+        val requests = mutableListOf<ModelRequest>()
+        val peer =
+            object : StructuredProvider by SimulatedModelProvider() {
+                override suspend fun plan(request: ModelRequest): TextResult {
+                    requests += request
+                    return when (requests.size) {
+                        1 ->
+                            TextResult.Completed(
+                                """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":25}}},"reply":"","next_check_seconds":5,"return_after_seconds":0}"""
+                            )
+                        2 ->
+                            TextResult.Completed(
+                                """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":55}}},"reply":"","next_check_seconds":25,"return_after_seconds":4}"""
+                            )
+                        else ->
+                            TextResult.Completed(
+                                """{"edits":{},"reply":"","next_check_seconds":20,"return_after_seconds":0}"""
+                            )
+                    }
+                }
+            }
+        val f = DebugFixture(this) { it.copy(provider = { peer }) }
+        f.onboard()
+        f.connect(DeviceId("handy"))
+        f.send(UserIntent.StartAutopilot)
+        advanceTimeBy(6_000)
+        assertEquals(55, f.core.state.value.run.commandedPace?.value)
+        assertEquals(2, requests.size)
+        // Drop connectivity so Autopilot becomes Held; the scheduled return needs no model.
+        f.network.value = NetworkState(isOnline = false, routeGeneration = 1)
+        runCurrent()
+        assertEquals(AutopilotStatus.Held, f.core.state.value.autopilot.status)
+        advanceTimeBy(5_000)
+        assertEquals(25, f.core.state.value.run.commandedPace?.value)
+        assertEquals(AutopilotStatus.Held, f.core.state.value.autopilot.status)
+        assertEquals(2, requests.size)
+        f.core.emergencyStop(StopSource.AppFooter)
+        f.scope.cancel()
+    }
+
+    @Test
+    fun `a revision bump while returning does not lose a pending brief comeback`() = runTest {
+        val base = StandardTestDispatcher(testScheduler)
+        var holdIo = false
+        val heldIo = ArrayDeque<Runnable>()
+        val gatingIo =
+            object : CoroutineDispatcher() {
+                override fun dispatch(context: CoroutineContext, block: Runnable) {
+                    if (holdIo) heldIo.addLast(block) else base.dispatch(context, block)
+                }
+            }
+        val lanes = CoreDispatchers(base, base, base, gatingIo, base)
+        val requests = mutableListOf<ModelRequest>()
+        val peer =
+            object : StructuredProvider by SimulatedModelProvider() {
+                override suspend fun plan(request: ModelRequest): TextResult {
+                    requests += request
+                    return when (requests.size) {
+                        1 ->
+                            TextResult.Completed(
+                                """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":25}}},"reply":"","next_check_seconds":5,"return_after_seconds":0}"""
+                            )
+                        2 ->
+                            TextResult.Completed(
+                                """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":55}}},"reply":"","next_check_seconds":25,"return_after_seconds":4}"""
+                            )
+                        else ->
+                            TextResult.Completed(
+                                """{"edits":{},"reply":"","next_check_seconds":20,"return_after_seconds":0}"""
+                            )
+                    }
+                }
+            }
+        val f = DebugFixture(this, lanes = lanes) { it.copy(provider = { peer }) }
+        f.onboard()
+        f.connect(DeviceId("handy"))
+        f.send(UserIntent.StartAutopilot)
+        advanceTimeBy(6_000)
+        assertEquals(55, f.core.state.value.run.commandedPace?.value)
+        // Return for 4 s is always 4,000 ms after t=5,000 ms (at t=9,000 ms); gate IO right across
+        // that instant so device writes do not time out while comeback compilation is paused.
+        advanceTimeBy(2_900)
+        holdIo = true
+        advanceTimeBy(200)
+        assertTrue(heldIo.isNotEmpty())
+        assertEquals(55, f.core.state.value.run.commandedPace?.value)
+        f.send(UserIntent.PauseAutopilot)
+        holdIo = false
+        while (heldIo.isNotEmpty()) base.dispatch(EmptyCoroutineContext, heldIo.removeFirst())
+        runCurrent()
+        assertEquals(55, f.core.state.value.run.commandedPace?.value)
+        f.send(UserIntent.ResumeAutopilot)
+        advanceTimeBy(2_000)
+        assertEquals(25, f.core.state.value.run.commandedPace?.value)
+        f.core.emergencyStop(StopSource.AppFooter)
+        f.scope.cancel()
+    }
+
+    @Test
+    fun `a brief vibration accent over stroke follow returns the vibrator to follow`() = runTest {
+        val requests = mutableListOf<ModelRequest>()
+        val peer =
+            object : StructuredProvider by SimulatedModelProvider() {
+                override suspend fun plan(request: ModelRequest): TextResult {
+                    requests += request
+                    return when (requests.size) {
+                        1 ->
+                            TextResult.Completed(
+                                """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":25}}},"reply":"","next_check_seconds":5,"return_after_seconds":0}"""
+                            )
+                        2 ->
+                            TextResult.Completed(
+                                """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":55}}},"vibration":{"mode":"pulse","min_percent":10,"max_percent":90,"period_seconds":2},"reply":"","next_check_seconds":10,"return_after_seconds":4}"""
+                            )
+                        else ->
+                            TextResult.Completed(
+                                """{"edits":{},"reply":"","next_check_seconds":20,"return_after_seconds":0}"""
+                            )
+                    }
+                }
+            }
+        val f = DebugFixture(this) { it.copy(provider = { peer }) }
+        f.onboard()
+        f.connect(DeviceId("handy"))
+        f.connect(DeviceId("vibrator"))
+        f.send(UserIntent.StartAutopilot)
+        advanceTimeBy(6_000)
+        assertEquals(55, f.core.state.value.run.commandedPace?.value)
+        advanceTimeBy(12_000)
+        assertEquals(25, f.core.state.value.run.commandedPace?.value)
+        assertTrue(requests.size >= 3)
+        val afterReturn = requests[2].messages.joinToString("\n") { it.text }
+        assertTrue("\"level_follows_handy\":true" in afterReturn, afterReturn)
+        assertTrue("\"mode\":\"follow\"" in afterReturn, afterReturn)
+        assertFalse("\"mode\":\"pulse\"" in afterReturn, afterReturn)
+        f.core.emergencyStop(StopSource.AppFooter)
+        f.scope.cancel()
+    }
+
+    @Test
+    fun `a chat speed edit during a long Autopilot pause does not carry stale pause time into resume`() =
+        runTest {
+            val requests = mutableListOf<ModelRequest>()
+            val peer =
+                object : StructuredProvider by SimulatedModelProvider() {
+                    override suspend fun complete(
+                        request: ModelRequest,
+                        preview: (String) -> Unit,
+                    ): TextResult =
+                        TextResult.Completed(
+                            """{"action":"update","basis":"Faster.","edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":45}}},"reply":"Faster."}"""
+                        )
+
+                    override suspend fun plan(request: ModelRequest): TextResult {
+                        requests += request
+                        return when (requests.size) {
+                            1 ->
+                                TextResult.Completed(
+                                    """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":25}}},"reply":"","next_check_seconds":20,"return_after_seconds":0}"""
+                                )
+                            else ->
+                                TextResult.Completed(
+                                    """{"edits":{},"reply":"","next_check_seconds":20,"return_after_seconds":0}"""
+                                )
+                        }
+                    }
+                }
+            val f = DebugFixture(this) { it.copy(provider = { peer }) }
+            f.onboard()
+            f.connect(DeviceId("handy"))
+            f.send(UserIntent.StartAutopilot)
+            advanceTimeBy(2_000)
+            assertEquals(25, f.core.state.value.run.commandedPace?.value)
+            f.send(UserIntent.PauseAutopilot)
+            assertEquals(AutopilotStatus.Paused, f.core.state.value.autopilot.status)
+            advanceTimeBy(600_000)
+            f.send(UserIntent.SendMessage("Speed up to 45."))
+            advanceTimeBy(1_000)
+            assertEquals(45, f.core.state.value.run.commandedPace?.value)
+            f.send(UserIntent.ResumeAutopilot)
+            advanceTimeBy(1_000)
+            val nextIn = f.core.state.value.autopilot.nextChangeIn
+            assertTrue(nextIn != null && nextIn <= 120.seconds, "Unexpected nextChangeIn=$nextIn")
+            advanceTimeBy(120_000)
+            assertTrue(requests.size >= 2)
+            val prompt = requests[1].messages.last().text
+            val age =
+                Regex("\"seconds_at_current_phrase\":(-?\\d+)")
+                    .find(prompt)
+                    ?.groupValues
+                    ?.get(1)
+                    ?.toInt()
+            assertTrue(age != null && age >= 0, "Expected non-negative phrase age, got $age")
+            f.core.emergencyStop(StopSource.AppFooter)
+            f.scope.cancel()
+        }
+
+    @Test
+    fun `re-pressing Edge right after manual Return keeps the new hold and still restores the pre-brief score`() =
+        runTest {
+            val base = StandardTestDispatcher(testScheduler)
+            var holdIo = false
+            val heldIo = ArrayDeque<Runnable>()
+            val gatingIo =
+                object : CoroutineDispatcher() {
+                    override fun dispatch(context: CoroutineContext, block: Runnable) {
+                        if (holdIo) heldIo.addLast(block) else base.dispatch(context, block)
+                    }
+                }
+            val lanes = CoreDispatchers(base, base, base, gatingIo, base)
+            val requests = mutableListOf<ModelRequest>()
+            val peer =
+                object : StructuredProvider by SimulatedModelProvider() {
+                    override suspend fun plan(request: ModelRequest): TextResult {
+                        requests += request
+                        return when (requests.size) {
+                            1 ->
+                                TextResult.Completed(
+                                    """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":28}}},"reply":"","next_check_seconds":5,"return_after_seconds":0}"""
+                                )
+                            2 ->
+                                TextResult.Completed(
+                                    """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":60}}},"reply":"","next_check_seconds":25,"return_after_seconds":8}"""
+                                )
+                            else ->
+                                TextResult.Completed(
+                                    """{"edits":{},"reply":"","next_check_seconds":20,"return_after_seconds":0}"""
+                                )
+                        }
+                    }
+                }
+            val f = DebugFixture(this, lanes = lanes) { it.copy(provider = { peer }) }
+            f.onboard()
+            f.connect(DeviceId("handy"))
+            f.send(UserIntent.StartAutopilot)
+            advanceTimeBy(6_500)
+            assertEquals(60, f.core.state.value.run.commandedPace?.value)
+            f.send(UserIntent.SetEdge(true))
+            advanceTimeBy(8_000)
+            assertEquals(RunPhase.Edging, f.core.state.value.run.phase)
+            assertEquals(28, f.core.state.value.run.hold?.returnPace?.value)
+            // Freeze IO while manual Return compiles the pre-brief score, then re-press Edge.
+            holdIo = true
+            f.send(UserIntent.SetEdge(false))
+            assertTrue(heldIo.isNotEmpty())
+            f.send(UserIntent.SetEdge(true))
+            holdIo = false
+            while (heldIo.isNotEmpty()) base.dispatch(EmptyCoroutineContext, heldIo.removeFirst())
+            advanceTimeBy(8_000)
+            assertEquals(RunPhase.Edging, f.core.state.value.run.phase)
+            assertEquals(28, f.core.state.value.run.hold?.returnPace?.value)
+            f.send(UserIntent.SetEdge(false))
+            advanceTimeBy(8_000)
+            assertEquals(RunPhase.Playing, f.core.state.value.run.phase)
+            assertEquals(28, f.core.state.value.run.commandedPace?.value)
+            f.core.emergencyStop(StopSource.AppFooter)
+            f.scope.cancel()
+        }
+
+    @Test
+    fun `Edge during a brief dip holds below the dip and returns to the pre-dip pace`() = runTest {
+        val requests = mutableListOf<ModelRequest>()
+        val peer =
+            object : StructuredProvider by SimulatedModelProvider() {
+                override suspend fun plan(request: ModelRequest): TextResult {
+                    requests += request
+                    return when (requests.size) {
+                        1 ->
+                            TextResult.Completed(
+                                """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":50}}},"reply":"","next_check_seconds":5,"return_after_seconds":0}"""
+                            )
+                        2 ->
+                            TextResult.Completed(
+                                """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":12}}},"reply":"","next_check_seconds":25,"return_after_seconds":8}"""
+                            )
+                        else ->
+                            TextResult.Completed(
+                                """{"edits":{},"reply":"","next_check_seconds":20,"return_after_seconds":0}"""
+                            )
+                    }
+                }
+            }
+        val f = DebugFixture(this) { it.copy(provider = { peer }) }
+        f.onboard()
+        f.connect(DeviceId("handy"))
+        f.send(UserIntent.StartAutopilot)
+        advanceTimeBy(6_500)
+        assertEquals(12, f.core.state.value.run.commandedPace?.value)
+        f.send(UserIntent.SetEdge(true))
+        advanceTimeBy(8_000)
+        assertEquals(RunPhase.Edging, f.core.state.value.run.phase)
+        val hold = f.core.state.value.run.hold
+        assertTrue(
+            hold != null && hold.holdPace.value in 1..11,
+            "Expected hold below dip 12, got $hold",
+        )
+        assertEquals(50, hold.returnPace.value)
+        f.send(UserIntent.SetEdge(false))
+        advanceTimeBy(8_000)
+        assertEquals(RunPhase.Playing, f.core.state.value.run.phase)
+        assertEquals(50, f.core.state.value.run.commandedPace?.value)
+        f.core.emergencyStop(StopSource.AppFooter)
+        f.scope.cancel()
+    }
+
+    @Test
+    fun `Stop while a brief comeback is pending halts motion and never fires the return`() =
+        runTest {
+            val requests = mutableListOf<ModelRequest>()
+            val peer =
+                object : StructuredProvider by SimulatedModelProvider() {
+                    override suspend fun plan(request: ModelRequest): TextResult {
+                        requests += request
+                        return when (requests.size) {
+                            1 ->
+                                TextResult.Completed(
+                                    """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":25}}},"reply":"","next_check_seconds":5,"return_after_seconds":0}"""
+                                )
+                            2 ->
+                                TextResult.Completed(
+                                    """{"edits":{"composition":"manual","controls":{"speed_percent":{"op":"set","value":55}}},"reply":"","next_check_seconds":25,"return_after_seconds":6}"""
+                                )
+                            else ->
+                                TextResult.Completed(
+                                    """{"edits":{},"reply":"","next_check_seconds":20,"return_after_seconds":0}"""
+                                )
+                        }
+                    }
+                }
+            val f = DebugFixture(this) { it.copy(provider = { peer }) }
+            f.onboard()
+            f.connect(DeviceId("handy"))
+            f.send(UserIntent.StartAutopilot)
+            advanceTimeBy(6_000)
+            assertEquals(55, f.core.state.value.run.commandedPace?.value)
+            advanceTimeBy(2_000)
+            f.core.emergencyStop(StopSource.AppFooter)
+            runCurrent()
+            assertEquals(RunPhase.Idle, f.core.state.value.run.phase)
+            assertEquals(AutopilotStatus.Off, f.core.state.value.autopilot.status)
+            advanceTimeBy(15_000)
+            assertEquals(RunPhase.Idle, f.core.state.value.run.phase)
+            assertEquals(AutopilotStatus.Off, f.core.state.value.autopilot.status)
+            assertEquals(0, f.devices.output.value[DeviceId("handy")]?.speed?.value)
+            assertEquals(2, requests.size)
             f.scope.cancel()
         }
 

@@ -134,11 +134,13 @@ internal class PlanningSchemaTest {
                     local,
                 )
             val steady = """{"mode":"steady","level_percent":33}"""
+            assertTrue(accepts(2, steady))
             assertTrue(accepts(4, steady))
             assertTrue(accepts(300, steady))
-            assertFalse(accepts(3, steady))
+            assertFalse(accepts(1, steady))
             assertFalse(accepts(301, steady))
             assertFalse(accepts(25, "null"))
+            assertFalse("return_after_seconds" in req.schema.toString())
         }
     }
 
@@ -188,7 +190,7 @@ internal class PlanningSchemaTest {
     }
 
     @Test
-    fun `Advanced local planning requires next_check_seconds for strict schemas`() {
+    fun `Advanced local planning requires next_check_seconds and return_after_seconds for strokers`() {
         for (mode in listOf(MotionMode.Layered, MotionMode.Simple)) {
             val ctx = active.copy(mode = mode, local = true, current = null, running = false)
             val req =
@@ -203,17 +205,52 @@ internal class PlanningSchemaTest {
                 )
             val required = req.schema.getValue("required").jsonArray
             assertTrue(JsonPrimitive("next_check_seconds") in required)
+            assertTrue(JsonPrimitive("return_after_seconds") in required)
             val edits = if (mode == MotionMode.Layered) "{}" else "[]"
             assertFalse(
                 req.schema.accepts(modelObject("""{"edits":$edits,"reply":"Hold."}"""), true)
             )
+            assertFalse(
+                req.schema.accepts(
+                    modelObject("""{"edits":$edits,"reply":"Hold.","next_check_seconds":2}"""),
+                    true,
+                )
+            )
+            assertFalse(
+                req.schema.accepts(
+                    modelObject(
+                        """{"edits":$edits,"reply":"Hold.","next_check_seconds":2,"return_after_seconds":16}"""
+                    ),
+                    true,
+                )
+            )
             assertTrue(
                 req.schema.accepts(
-                    modelObject("""{"edits":$edits,"reply":"Hold.","next_check_seconds":4}"""),
+                    modelObject(
+                        """{"edits":$edits,"reply":"Hold.","next_check_seconds":2,"return_after_seconds":0}"""
+                    ),
+                    true,
+                )
+            )
+            assertTrue(
+                req.schema.accepts(
+                    modelObject(
+                        """{"edits":$edits,"reply":"Hold.","next_check_seconds":20,"return_after_seconds":5}"""
+                    ),
                     true,
                 )
             )
         }
+    }
+
+    @Test
+    fun `editing pace variation enables centered breathing without altering legacy scores`() {
+        val legacy = LayeredScore(paceVariation = 12, paceCentered = false)
+        val unchanged = legacy.edited(modelObject("""{"controls":{"speed_percent":35}}"""))
+        assertFalse(unchanged.paceCentered)
+        val edited = legacy.edited(modelObject("""{"controls":{"pace_variation_percent":16}}"""))
+        assertTrue(edited.paceCentered)
+        assertEquals(16, edited.paceVariation)
     }
 
     @Test

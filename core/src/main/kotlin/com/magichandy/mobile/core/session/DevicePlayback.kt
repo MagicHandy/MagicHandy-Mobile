@@ -83,7 +83,9 @@ internal class DevicePlayback(
                     .toSet()
         if (ids.isEmpty() || before.members.isEmpty() && !canStart) return false
         val model = calibration(ids)
-        val plan = withContext(d.dispatchers.io) { compileScore(score, model) } ?: return false
+        val topSpeed = ui.value.run.limits.topSpeed.value
+        val plan =
+            withContext(d.dispatchers.io) { compileScore(score, model, topSpeed) } ?: return false
         val current = engine.state.value
         val hasLinear = ids.any { current.owners[it]?.device?.family != DeviceFamily.Vibrator }
         val effectiveVibration =
@@ -216,7 +218,7 @@ internal class DevicePlayback(
         return engine.state.value.tempo?.plan?.score == score
     }
 
-    private fun calibration(ids: Set<DeviceId>) =
+    internal fun calibration(ids: Set<DeviceId>) =
         HandyModel.calibration(
             ui.value.devices.devices
                 .filter { it.id in ids }

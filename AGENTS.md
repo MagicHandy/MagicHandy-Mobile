@@ -39,6 +39,6 @@ For a public release, follow the [release guide and changelog rules](docs/releas
 
 - **Stop is safety-critical.** Every Stop surface calls `MagicHandyCore.emergencyStop` directly. Never route Stop through a queue, storage or UI state.
 - **One engine writes to devices.** Chat and Autopilot emit semantic targets only.
-- **No real hardware or services from tests or tools.** Use the simulated devices and fakes. Never scan for or connect to real devices, and never call Handy Cloud, Autoblow's cloud or a model provider with real credentials.
+- **No real hardware from tests or tools.** Use the simulated devices and fakes in automated tests. Never scan for or connect to real devices, Handy Cloud or Autoblow's cloud.
 - **Secrets travel as `Secret`.** This covers connection keys, device tokens, API keys and sign-in tokens. Never read, print, log or commit them, and never open the desktop app's settings or data folders.
 - **Treat the desktop repository as read-only.** `../MagicHandy` is reference material only. Never edit its working tree.

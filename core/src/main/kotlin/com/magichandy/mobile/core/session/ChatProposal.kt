@@ -347,7 +347,7 @@ internal class ChatProposal(
                         accepted.airBalance != captured.airBalance ||
                         proposal.vibration != null && accepted.vibration != captured.vibration
                 )
-                    planner.chatChangedMotion()
+                    planner.chatChangedMotion(captured.score?.score, accepted.score?.score)
                 ChatEntry.Message(
                     EntryId(java.util.UUID.randomUUID().toString()),
                     d.clock.now(),

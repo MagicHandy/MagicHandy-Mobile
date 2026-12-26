@@ -778,5 +778,5 @@
     <string name="start_vibration_zero">レベルがゼロのため開始できません。デバイス画面でレベルと上限を確認してください。</string>
     <string name="start_vibration_step">上限がモーターの最小ステップ未満です。バイブレーターの設定を確認してください。</string>
     <string name="auto_plan_retry">有効な動作プランがありません。%1$d 秒後に再試行します。</string>
-    <string name="auto_frequency_advanced">高いほど頻繁に変化します。上級はどのレベルでも4秒から5分の間隔を選べます。短い間隔ではモデルへのリクエストが増えます。</string>
+    <string name="auto_frequency_advanced">高いほど頻繁に変化します。上級はどのレベルでも2秒から5分の間隔を選べます。短い間隔ではモデルへのリクエストが増えます。</string>
 </resources>
