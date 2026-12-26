@@ -11,6 +11,7 @@ import com.magichandy.mobile.core.api.EntryId
 import com.magichandy.mobile.core.api.MotionMode
 import com.magichandy.mobile.core.api.PersonaRef
 import com.magichandy.mobile.core.api.ProviderReplyFailure
+import com.magichandy.mobile.core.api.hasHoldPlanner
 import com.magichandy.mobile.core.autopilot.PlanFacts
 import com.magichandy.mobile.core.autopilot.Planned
 import com.magichandy.mobile.core.autopilot.decide
@@ -72,6 +73,7 @@ internal class AutopilotTurns(
                 envelope = devices.playback.planningEnvelope(e.members),
                 local = m.info.provider in ChatProposal.localProviders,
                 vibrator = state.vibratorContext(),
+                vibrationFacts = e.vibrationFacts(state),
                 tempo = e.tempo?.plan?.score,
                 previousTempo = e.previousTempo,
                 airAllowed = state.valveAllowed(),
@@ -119,6 +121,7 @@ internal class AutopilotTurns(
                                 allowHolds =
                                     facts.purpose == "plan" &&
                                         e.canEdge() &&
+                                        state.models.hasHoldPlanner &&
                                         !e.edgeRequested &&
                                         state.autopilot.allowAutomaticHolds &&
                                         m.info.capability == CapabilityLevel.Advanced &&

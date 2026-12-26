@@ -190,7 +190,7 @@ internal class EdgeControl(
                             score,
                             MotionSource.Autopilot,
                             false,
-                            ::current,
+                            admitted = ::current,
                         )
                     )
                         return@launchWork

@@ -16,6 +16,7 @@ import com.magichandy.mobile.core.api.PersonaRef
 import com.magichandy.mobile.core.api.ProviderReplyFailure
 import com.magichandy.mobile.core.api.ReplyState
 import com.magichandy.mobile.core.api.StartRefusal
+import com.magichandy.mobile.core.api.hasHoldPlanner
 import com.magichandy.mobile.core.autopilot.Decision
 import com.magichandy.mobile.core.autopilot.PlanFacts
 import com.magichandy.mobile.core.autopilot.Planned
@@ -29,7 +30,7 @@ import com.magichandy.mobile.core.motion.canEdge
 import com.magichandy.mobile.core.ports.DiagnosticKind
 import com.magichandy.mobile.core.ports.DiagnosticReporter
 import com.magichandy.mobile.core.ports.Epoch
-import com.magichandy.mobile.core.ports.RunIntent
+import com.magichandy.mobile.core.ports.PlanningProvider
 import com.magichandy.mobile.core.ports.SavedModel
 import com.magichandy.mobile.core.ports.activePersona
 import com.magichandy.mobile.core.ports.current
@@ -74,6 +75,7 @@ internal class Autopilot(
     private var nextChangeAt = Duration.ZERO
     private var holds = 0
     private val speeds = ArrayDeque<Int>()
+    private val paceHistory = PaceHistory()
     private val turns = AutopilotTurns(d, engine, devices, ui)
     private val edge = EdgeControl(d, engine, devices, ui)
 
@@ -176,13 +178,9 @@ internal class Autopilot(
                 isMotionOff()
         )
             return
-        if (
-            engine.state.value.pausedPosition != null ||
-                engine.state.value.journal?.intended == RunIntent.TestMotor
-        )
-            return
-        if (!devices.playback.hasRunRoster()) {
-            devices.refused(StartRefusal.NoDeviceInRun)
+        if (engine.state.value.pausedPosition != null) return
+        devices.playback.startRefusal()?.let {
+            devices.refused(it)
             return
         }
         if (model() == null) {
@@ -213,6 +211,7 @@ internal class Autopilot(
         nextChangeAt = origin
         holds = 0
         speeds.clear()
+        paceHistory.clear()
         val launched =
             engine.launchWork(epoch, WorkKind.Planner, d.dispatchers.session) {
                 revision.collectLatest { serial ->
@@ -301,6 +300,7 @@ internal class Autopilot(
                     s.autopilot.copy(
                         status = value,
                         nextChangeIn = null,
+                        retryIn = null,
                         finishTarget =
                             s.autopilot.finishTarget?.copy(
                                 remaining =
@@ -360,6 +360,19 @@ internal class Autopilot(
                 val clock = launch { countdown(epoch, deadline) }
                 val before = engine.state.value
                 val requestedModel = model()
+                // Membership switches from NextRun to InRun asynchronously after start.
+                // For active playback the engine already owns the authoritative roster.
+                val selectedDevices =
+                    if (before.members.isEmpty())
+                        ui.value.devices.devices.map { it.id to it.membership }
+                    else null
+                val blocked = devices.playback.startRefusal()
+                if (blocked != null) {
+                    clock.cancel()
+                    devices.refused(blocked)
+                    pause(true)
+                    break
+                }
                 val planned = decision("plan")
                 if (!current(epoch, serial) || model() != requestedModel) {
                     clock.cancel()
@@ -374,17 +387,28 @@ internal class Autopilot(
                         AutopilotStatus.Held,
                         failure?.takeIf { it.reason == ProviderReplyFailure.Reason.RateLimited },
                     )
-                    delay(retryDelay)
+                    retry(retryDelay, planned == Planned.Invalid && retryDelay > 2.seconds)
                     retryDelay = minOf(30.seconds, retryDelay * 2)
                     continue
                 }
                 if (ui.value.autopilot.status == AutopilotStatus.Held)
                     status(AutopilotStatus.Active)
-                retryDelay = 2.seconds
                 clock.join()
                 if (!current(epoch, serial) || model() != requestedModel) break
-                if (!before.sameMotion(engine.state.value)) continue
+                if (
+                    !before.sameMotion(engine.state.value) ||
+                        selectedDevices != null &&
+                            selectedDevices !=
+                                ui.value.devices.devices.map { it.id to it.membership }
+                )
+                    continue
                 if (!apply(epoch, serial, step)) {
+                    if (step.holdControl != null && current(epoch, serial)) {
+                        status(AutopilotStatus.Held)
+                        retry(retryDelay, true)
+                        retryDelay = minOf(30.seconds, retryDelay * 2)
+                        continue
+                    }
                     if (current(epoch, serial)) {
                         if (!devices.playback.hasRunRoster())
                             devices.refused(StartRefusal.NoDeviceInRun)
@@ -392,12 +416,32 @@ internal class Autopilot(
                     }
                     break
                 }
+                retryDelay = 2.seconds
                 nextChangeAt =
                     d.clock.elapsed() +
-                        timing.motion(ui.value.autopilot.changeFrequency, step.next, step.seconds)
+                        timing.motion(
+                            ui.value.autopilot.changeFrequency,
+                            step.next,
+                            step.seconds,
+                            requestedModel?.info?.capability == CapabilityLevel.Advanced &&
+                                ui.value.settings.motionMode != MotionMode.Tempo,
+                        )
             }
         } finally {
             speech?.cancel()
+        }
+    }
+
+    private suspend fun retry(duration: Duration, explain: Boolean) {
+        if (!explain) return delay(duration)
+        val until = d.clock.elapsed() + duration
+        while (true) {
+            val left = until - d.clock.elapsed()
+            ui.update {
+                it.copy(autopilot = it.autopilot.copy(retryIn = left.takeIf { it > Duration.ZERO }))
+            }
+            if (left <= Duration.ZERO) return
+            delay(minOf(1.seconds, left))
         }
     }
 
@@ -458,18 +502,25 @@ internal class Autopilot(
                 !d.settings.state.value.values.allowAutomaticHolds ||
                     info.capability != CapabilityLevel.Advanced ||
                     !info.isReasoningOn ||
+                    !ui.value.models.hasHoldPlanner ||
+                    !reachable() ||
+                    d.provider(model() ?: return false) !is PlanningProvider ||
                     !engine.state.value.canEdge() ||
                     engine.state.value.edgeRequested ||
                     ui.value.chat.reply is ReplyState.Streaming
             )
                 return false
-            if (chosen == "edge")
-                edge.set(epoch, true, true, MotionSource.Autopilot) { revision.value++ }
-            else {
+            if (chosen == "edge") {
+                val before = engine.state.value.edgeRevision
+                edge.set(epoch, true, true, MotionSource.Autopilot) {
+                    if (engine.state.value.edgeRevision != before) revision.value++
+                }
+            } else {
                 devices.playback.pause(epoch, MotionSource.Autopilot)
-                refresh()
+                if (engine.state.value.pausedPosition != null) refresh()
             }
-            return true
+            return if (chosen == "edge") engine.state.value.edgeRequested
+            else engine.state.value.pausedPosition != null
         }
         if (step.tempo != null || step.air != 0) {
             val before = engine.state.value
@@ -493,16 +544,19 @@ internal class Autopilot(
             } ?: true
         }
         if (
-            !devices.playback.applyScore(epoch, score, MotionSource.Autopilot, true) {
+            !devices.playback.applyScore(
+                epoch,
+                score,
+                MotionSource.Autopilot,
+                true,
+                step.vibration,
+            ) {
                 current(epoch, serial)
             }
         )
             return false
         holds = 0
         lastChange = d.clock.elapsed()
-        step.vibration?.let {
-            if (!devices.playback.applyVibration(epoch, it, MotionSource.Autopilot)) return false
-        }
         speeds.addLast(score.speed)
         if (speeds.size > 12) speeds.removeFirst()
         return true
@@ -514,6 +568,11 @@ internal class Autopilot(
     ): Planned {
         val selected = model() ?: return Planned.Missed
         val now = d.clock.elapsed()
+        val advanced =
+            purpose == "plan" &&
+                selected.info.capability == CapabilityLevel.Advanced &&
+                ui.value.settings.motionMode != MotionMode.Tempo
+        val frequency = ui.value.autopilot.changeFrequency
         val facts =
             PlanFacts(
                 now - origin,
@@ -521,8 +580,21 @@ internal class Autopilot(
                 holds,
                 speeds.toList(),
                 ui.value.autopilot.finishTarget?.total,
-                timing.floor(ui.value.autopilot.changeFrequency),
+                if (advanced) 4 else timing.floor(frequency),
                 purpose,
+                usualWindow = if (advanced) timing.window(frequency) else null,
+                recentPace =
+                    if (
+                        advanced &&
+                            ui.value.settings.motionMode == MotionMode.Layered &&
+                            d.models.state.value.chat == selected.info.id
+                    )
+                        paceHistory.matched(
+                            engine.state.value,
+                            ui.value.run.limits.topSpeed.value,
+                            holds,
+                        )
+                    else null,
             )
         return turns.request(selected, persona, facts, standing)
     }
@@ -530,6 +602,7 @@ internal class Autopilot(
 
 private fun EngineState.sameMotion(other: EngineState): Boolean =
     score === other.score &&
+        vibration === other.vibration &&
         tempo?.plan === other.tempo?.plan &&
         airBalance == other.airBalance &&
         epoch == other.epoch &&
