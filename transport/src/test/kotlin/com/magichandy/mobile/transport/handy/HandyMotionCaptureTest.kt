@@ -3,6 +3,7 @@ package com.magichandy.mobile.transport.handy
 import com.magichandy.mobile.core.api.CapabilityLevel
 import com.magichandy.mobile.core.api.DeviceId
 import com.magichandy.mobile.core.api.DeviceStatus
+import com.magichandy.mobile.core.api.HoldPhase
 import com.magichandy.mobile.core.api.MotionFaultKind
 import com.magichandy.mobile.core.api.RunPhase
 import com.magichandy.mobile.core.api.ScanResultId
@@ -15,10 +16,12 @@ import com.magichandy.mobile.core.ports.DeviceTransport
 import com.magichandy.mobile.core.ports.ModelRequest
 import com.magichandy.mobile.core.ports.MotionBatch
 import com.magichandy.mobile.core.ports.OutputFence
+import com.magichandy.mobile.core.ports.OutputSlice
 import com.magichandy.mobile.core.ports.StopEvidence
 import com.magichandy.mobile.core.ports.StructuredProvider
 import com.magichandy.mobile.core.ports.TextMessage
 import com.magichandy.mobile.core.ports.TextResult
+import com.magichandy.mobile.core.ports.TimedDevice
 import com.magichandy.mobile.core.ports.WriteResult
 import com.magichandy.mobile.core.ports.confirmIdleForConnection
 import com.magichandy.mobile.core.testing.InMemoryModels
@@ -29,6 +32,7 @@ import java.util.concurrent.locks.LockSupport
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CompletableDeferred
@@ -79,10 +83,19 @@ internal class HandyMotionCaptureTest {
             delayedCloud(3200, true, stopWhileReading = true)
         }
 
+    @Test
+    fun `linked timed output survives a delayed Cloud refill and stops on expiry or cancellation`() =
+        runTest {
+            for (lag in listOf(1800L, 2400L, 3200L)) delayedCloud(lag, false, linked = true)
+            delayedCloud(2400, false, linked = true, stopDuringWrite = true)
+        }
+
     private suspend fun TestScope.delayedCloud(
         lag: Long,
         recover: Boolean,
         stopWhileReading: Boolean = false,
+        linked: Boolean = false,
+        stopDuringWrite: Boolean = false,
     ) {
         val trace = HandyMotionCapture { testScheduler.currentTime }
         val entered = CompletableDeferred<Unit>()
@@ -95,6 +108,26 @@ internal class HandyMotionCaptureTest {
                                 device: DeviceId,
                                 ownerScope: CoroutineScope,
                             ): DeviceTransport {
+                                if (device.value == "vibrator") {
+                                    val ref = saved.single { it.ref.id == device }.ref
+                                    return object : TimedDevice {
+                                        override val device = ref
+                                        override val interval = 100.milliseconds
+                                        override val stopTimeout = 2.seconds
+
+                                        override suspend fun stop(fence: OutputFence) =
+                                            StopEvidence.Acknowledged
+
+                                        override suspend fun output(
+                                            slice: OutputSlice,
+                                            fence: OutputFence,
+                                        ): WriteResult {
+                                            if (!fence.isCurrent()) return WriteResult.Stale
+                                            trace.record("tick")
+                                            return WriteResult.Accepted
+                                        }
+                                    }
+                                }
                                 val wire =
                                     trace.cloud(
                                         saved.single { it.ref.id == device }.ref,
@@ -122,7 +155,10 @@ internal class HandyMotionCaptureTest {
                                         batch: MotionBatch,
                                         fence: OutputFence,
                                     ): WriteResult {
-                                        if (!batch.isFirst && ++activeAdds == 8) delay(lag)
+                                        if (!batch.isFirst && ++activeAdds == 8) {
+                                            if (stopDuringWrite) entered.complete(Unit)
+                                            delay(lag)
+                                        }
                                         return wire.write(batch, fence)
                                     }
                                 }
@@ -142,9 +178,10 @@ internal class HandyMotionCaptureTest {
             awaitCallback {
                 f.core.state.value.devices.devices.any { it.status == DeviceStatus.Connected }
             }
+            if (linked) f.connect(DeviceId("vibrator"))
             f.send(UserIntent.StartMotion)
             awaitCallback { trace.events.any { it.op == "play" } }
-            if (stopWhileReading) {
+            if (stopWhileReading || stopDuringWrite) {
                 repeat(500) {
                     if (!entered.isCompleted) {
                         advanceTimeBy(50)
@@ -153,11 +190,13 @@ internal class HandyMotionCaptureTest {
                 }
                 assertTrue(entered.isCompleted)
                 val count = trace.events.count { it.op == "add" }
+                val ticks = trace.events.count { it.op == "tick" }
                 f.core.emergencyStop(StopSource.Notification)
                 awaitCallback { f.core.state.value.stopReceipt?.isAllConfirmed == true }
                 advanceTimeBy(10_000)
                 runCurrent()
                 assertEquals(count, trace.events.count { it.op == "add" })
+                assertEquals(ticks, trace.events.count { it.op == "tick" })
                 assertEquals(1, trace.events.count { it.op == "play" })
                 assertEquals(RunPhase.Idle, f.core.state.value.run.phase)
                 return
@@ -165,6 +204,18 @@ internal class HandyMotionCaptureTest {
             advanceTimeBy(25_000)
             runCurrent()
             val adds = trace.events.filter { it.op == "add" && it["margin"] != null }
+            if (linked) {
+                assertTrue(trace.events.any { it.op == "tick" })
+                assertEquals(
+                    if (lag > 2400) RunPhase.Idle else RunPhase.Playing,
+                    f.core.state.value.run.phase,
+                )
+                if (lag > 2400) {
+                    assertEquals(MotionFaultKind.Starved, f.core.state.value.lastMotionFault?.kind)
+                    assertEquals(1, trace.events.count { it.op == "play" })
+                    return
+                }
+            }
             val margin = adds[7].getValue("margin").jsonPrimitive.long
             println(
                 "Simulated Cloud refill delay " +
@@ -192,6 +243,29 @@ internal class HandyMotionCaptureTest {
                     it.op == "read" && it["field"]?.jsonPrimitive?.content == "hsp/state"
                 },
             )
+            if (lag == 1800L && !recover) {
+                val start = testScheduler.currentTime
+                f.send(UserIntent.SetEdge(true))
+                assertEquals(HoldPhase.Queued, f.core.state.value.run.hold?.phase)
+                while (
+                    f.core.state.value.run.hold?.phase != HoldPhase.Holding &&
+                        testScheduler.currentTime - start < 12000
+                ) {
+                    advanceTimeBy(50)
+                    runCurrent()
+                }
+                assertEquals(HoldPhase.Holding, f.core.state.value.run.hold?.phase)
+                println(
+                    "Simulated Cloud Edge acknowledged in " +
+                        (testScheduler.currentTime - start) +
+                        " ms, linked=" +
+                        linked
+                )
+                f.send(UserIntent.SetEdge(false))
+                advanceTimeBy(8000)
+                assertEquals(RunPhase.Playing, f.core.state.value.run.phase)
+                assertEquals(1, trace.events.count { it.op == "play" })
+            }
             f.core.emergencyStop(StopSource.AppFooter)
             runCurrent()
             val count = trace.events.count { it.op == "add" }
