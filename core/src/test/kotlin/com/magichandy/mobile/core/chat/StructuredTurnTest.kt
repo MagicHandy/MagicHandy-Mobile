@@ -3,6 +3,7 @@ package com.magichandy.mobile.core.chat
 import com.magichandy.mobile.core.api.AppLanguage
 import com.magichandy.mobile.core.api.CapabilityLevel
 import com.magichandy.mobile.core.api.MotionMode
+import com.magichandy.mobile.core.fixtures.withFreshLayeredDefaults
 import com.magichandy.mobile.core.ports.ModelRequest
 import com.magichandy.mobile.core.ports.StructuredProvider
 import com.magichandy.mobile.core.ports.TextMessage
@@ -54,7 +55,13 @@ internal class StructuredTurnTest {
                             messages.last().jsonObject.getValue("content").jsonPrimitive.content,
                         )
                     assertEquals(
-                        messages.first().jsonObject.getValue("content").jsonPrimitive.content,
+                        messages
+                            .first()
+                            .jsonObject
+                            .getValue("content")
+                            .jsonPrimitive
+                            .content
+                            .withFreshLayeredDefaults(),
                         req.messages.first().text,
                     )
                     assertEquals(
