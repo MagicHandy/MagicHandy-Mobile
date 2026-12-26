@@ -12,6 +12,10 @@ public enum class MotionFaultKind {
     DeviceUnavailable,
     DeliveryUncertain,
     MotionRejected,
+    /** Intiface explicitly removed the selected device from its active session. */
+    IntifaceDeviceRemoved,
+    /** The bridge socket or keepalive failed. Device state remains unverified. */
+    IntifaceSessionFailed,
 }
 
 /** Redacted evidence from one faulted run, retained independently of subsequent Stop receipts. */
