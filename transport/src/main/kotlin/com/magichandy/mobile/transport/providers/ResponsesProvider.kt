@@ -16,6 +16,7 @@ import com.magichandy.mobile.transport.http.exchange
 import com.magichandy.mobile.transport.http.hasEventStream
 import com.magichandy.mobile.transport.http.utf8Bom
 import java.io.IOException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -76,7 +77,15 @@ internal constructor(
     ): TextResult = send(messages, null, preview)
 
     override suspend fun complete(request: ModelRequest, preview: (String) -> Unit): TextResult =
-        send(request.messages, request, preview)
+        if (!request.continuousPlan) send(request.messages, request, preview)
+        else {
+            val result =
+                withTimeoutOrNull(45_000L) { send(request.messages, request, preview) }
+                    ?: TextResult.Interrupted
+            if (result == TextResult.Interrupted)
+                DiagnosticReporter.record(DiagnosticKind.PlanInterrupted)
+            result
+        }
 
     private suspend fun send(
         messages: List<TextMessage>,
@@ -144,7 +153,8 @@ internal constructor(
                     unauthorized = response.code == 401
                     if (!response.isSuccessful) return@exchange response.responsesFailure()
                     val source = response.body.source()
-                    if (response.hasEventStream()) readStream(source, preview)
+                    if (response.hasEventStream())
+                        readStream(source, preview, contract?.continuousPlan == true)
                     else
                         TextResult.Failed(
                             ProviderReplyFailure(ProviderReplyFailure.Reason.UnexpectedResponse)
@@ -163,12 +173,18 @@ internal constructor(
 
 private const val maximumReplyBytes = 1 shl 20
 
-private fun readStream(source: BufferedSource, preview: (String) -> Unit): TextResult {
+private fun readStream(
+    source: BufferedSource,
+    preview: (String) -> Unit,
+    continuousPlan: Boolean,
+): TextResult {
     if (source.rangeEquals(0, utf8Bom)) source.skip(utf8Bom.size.toLong())
     val output = StringBuilder()
     val data = mutableListOf<String>()
     var inputBytes = 0L
     var replyBytes = 0
+    var whitespace = 0
+    val limit = if (continuousPlan) 8192 else maximumReplyBytes
     while (!source.exhausted()) {
         val line = source.readUtf8LineStrict(maximumReplyBytes.toLong())
         inputBytes += line.encodeToByteArray().size + 1
@@ -185,7 +201,14 @@ private fun readStream(source: BufferedSource, preview: (String) -> Unit): TextR
                     (event["delta"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                         ?: return TextResult.Interrupted
                 replyBytes += delta.encodeToByteArray().size
-                if (replyBytes > maximumReplyBytes) return TextResult.Interrupted
+                if (replyBytes > limit) return TextResult.Interrupted
+                if (continuousPlan)
+                    for (ch in delta) {
+                        whitespace =
+                            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') whitespace + 1
+                            else 0
+                        if (whitespace > 256) return TextResult.Interrupted
+                    }
                 output.append(delta)
                 preview(delta)
             }
