@@ -124,3 +124,17 @@ internal fun SemanticScore.holding(speed: Int): LayeredScore {
         layers = emptyList(),
     )
 }
+
+// New chat and Autopilot scores use the v1.1 defaults. Retain the recorded defaults
+// for previously authored scores, legacy JSON and the alpha.89 parity captures.
+internal fun newLayeredScore(speed: Int, seed: UInt): LayeredScore =
+    LayeredScore(
+        speed = speed,
+        seed = seed,
+        paceVariation = 4,
+        layers =
+            listOf(
+                FlowLayer(LayerAxis.Center, 35, 14, 17, LayerShape.Drift),
+                FlowLayer(LayerAxis.Pace, 8, 22, 53, LayerShape.Drift),
+            ),
+    )
