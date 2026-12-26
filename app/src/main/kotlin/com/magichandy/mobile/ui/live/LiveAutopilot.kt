@@ -98,6 +98,12 @@ internal fun AutopilotCard(
                 modifier = Modifier.weight(1f),
             )
         }
+        autopilot.retryIn?.let {
+            Text(
+                stringResource(R.string.auto_plan_retry, it.inWholeSeconds),
+                style = MagicHandyTheme.type.small,
+            )
+        }
         autopilot.finishTarget?.let { target ->
             val remaining = target.remaining
             Text(
