@@ -28,6 +28,15 @@ internal class ContinuousPlan(
             .toDouble() / periodMillis
     }
 
+    /** Inverse of the speed calibration for a complete monotone-leg loop, excluding joins. */
+    fun fittedSpeed(model: HandyModel): Double {
+        val mean =
+            legs.sumOf { abs(it.states.last().position - it.states.first().position) } * 1000 /
+                periodMillis
+        val minimum = model.travelRate(1)
+        return (1 + 99 * (mean - minimum) / (model.travelRate(100) - minimum)).coerceIn(0.0, 100.0)
+    }
+
     val peakTravelPerSecond: Double by lazy {
         legs.maxOf { it.peaks.velocity } * 1000 * duration / periodMillis
     }

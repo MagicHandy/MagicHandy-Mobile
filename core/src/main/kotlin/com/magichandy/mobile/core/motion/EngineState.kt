@@ -92,6 +92,7 @@ internal data class EngineState(
     val refillMarginMillis: Long? = null,
     val acceptedOrigin: Duration? = null,
     val pendingEditAt: Duration? = null,
+    val appliedPace: AppliedPace? = null,
     val arrivals: List<RefillSample> = emptyList(),
     val acceptedMotion: Map<DeviceId, AcceptedMotion> = emptyMap(),
 ) {
@@ -205,6 +206,7 @@ internal fun EngineState.stopped(
         refillMarginMillis = null,
         acceptedOrigin = null,
         pendingEditAt = null,
+        appliedPace = null,
         arrivals = emptyList(),
         acceptedMotion = emptyMap(),
         endedRun =

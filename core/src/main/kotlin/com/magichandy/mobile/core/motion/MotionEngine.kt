@@ -1,6 +1,7 @@
 // Ported from internal/motion/engine.go and internal/httpapi/stop_admission.go at 1b80d72e.
 package com.magichandy.mobile.core.motion
 
+import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.DeviceId
 import com.magichandy.mobile.core.api.MotionFaultKind
 import com.magichandy.mobile.core.api.MotionSource
@@ -153,7 +154,12 @@ internal class MotionEngine(
         }
     }
 
-    fun selectScore(expected: Epoch, record: RunJournal, score: ScoreRequest): Boolean {
+    fun selectScore(
+        expected: Epoch,
+        record: RunJournal,
+        score: ScoreRequest,
+        vibration: VibrationEnvelope? = null,
+    ): Boolean {
         while (true) {
             val s = current.value
             if (
@@ -169,6 +175,8 @@ internal class MotionEngine(
                     s,
                     s.copy(
                         score = score,
+                        vibration =
+                            vibration?.let { s.nextVibration(it, clock.elapsed()) } ?: s.vibration,
                         edgeRequested = false,
                         hold = null,
                         edgeMarks = emptyMap(),
@@ -262,7 +270,19 @@ internal class MotionEngine(
         stream: PlaybackStream,
         owner: TimedDevice,
         slice: OutputSlice,
-    ): WriteResult = admittedWrite(stream, owner) { fence -> owner.output(slice, fence) }
+        lane: VibrationLane?,
+    ): WriteResult =
+        admittedWrite(stream, owner) { fence ->
+            // A queued positive scalar must not cross a vibration-only Off. Keep the run
+            // fence independent so a superseded tick never looks like a late Stop write.
+            val selected =
+                if (owner.device.family != DeviceFamily.Vibrator) fence
+                else
+                    OutputFence(fence.epoch, fence.streamGeneration) {
+                        fence.isCurrent() && current.value.vibration === lane
+                    }
+            owner.output(slice, selected)
+        }
 
     fun vibration(
         expected: Epoch,
@@ -270,11 +290,17 @@ internal class MotionEngine(
     ): Boolean {
         while (true) {
             val s = current.value
-            if (s.epoch != expected || s.members.isEmpty() || s.pausedPosition != null) return false
+            if (
+                s.epoch != expected ||
+                    s.members.isEmpty() ||
+                    s.pausedPosition != null ||
+                    s.journal?.intended != RunIntent.Start
+            )
+                return false
             if (
                 current.compareAndSet(
                     s,
-                    s.copy(vibration = VibrationLane(envelope, clock.elapsed())),
+                    s.copy(vibration = s.nextVibration(envelope, clock.elapsed())),
                 )
             )
                 return true
@@ -444,7 +470,11 @@ internal class MotionEngine(
                     clock.now(),
                     lostDevice,
                     if (faultStream != null && !old.plays(faultStream)) null
-                    else faultKind ?: lostDevice?.let { MotionFaultKind.DeviceUnavailable },
+                    else if (faultKind != null || lostDevice != null)
+                        old.members.firstNotNullOfOrNull { old.owners[it]?.linkFault }
+                            ?: faultKind
+                            ?: MotionFaultKind.DeviceUnavailable
+                    else null,
                 )
             if (!current.compareAndSet(old, stopped)) continue
             stopped.pending.values

@@ -19,6 +19,8 @@ internal data class ScoreRequest(
     val prepared: ContinuousPlan,
 )
 
+internal data class AppliedPace(val request: ScoreRequest, val fitted: Double)
+
 internal data class PathSection(val start: Long, val path: ContinuousPath, val offset: Long)
 
 internal data class FrozenScore(val sections: List<PathSection>, val score: SemanticScore)
@@ -205,6 +207,13 @@ internal class ScoreTimeline(
             request.source,
             request.score.speed,
         )
+    }
+
+    /** A limit change, hold or pending target must not inherit another score's estimate. */
+    fun matchedPace(request: ScoreRequest?): AppliedPace? {
+        if (request == null || selected != request.score || selected !is LayeredScore) return null
+        val plan = sections.last().path as? ContinuousPlan ?: return null
+        return AppliedPace(request, plan.fittedSpeed(model))
     }
 
     fun install(score: SemanticScore, plan: ContinuousPlan, unsent: Long, played: Long): Boolean {

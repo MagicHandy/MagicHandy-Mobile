@@ -9,7 +9,6 @@ import com.magichandy.mobile.core.ports.MotionBatch
 import com.magichandy.mobile.core.ports.OutputSlice
 import com.magichandy.mobile.core.ports.TimedDevice
 import com.magichandy.mobile.core.ports.WriteResult
-import com.magichandy.mobile.core.score.VibrationEnvelope
 import kotlin.time.Duration
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -58,8 +57,8 @@ internal class TimedPlayback(
                 engine.stop(null, stream = stream, faultKind = MotionFaultKind.Starved)
                 return
             }
-            val lane = engine.state.value.vibration
             val state = engine.state.value
+            val lane = state.vibration
             val tempo =
                 if (owner.device.family != DeviceFamily.VacuGlide) batch.pace
                 else {
@@ -81,9 +80,18 @@ internal class TimedPlayback(
                     state.air?.steps ?: 0,
                     batch.holdRevision,
                 )
-            val result = withContext(d.dispatchers.io) { engine.output(stream, owner, slice) }
+            val result = withContext(d.dispatchers.io) { engine.output(stream, owner, slice, lane) }
             when (result) {
-                WriteResult.Accepted ->
+                WriteResult.Accepted -> {
+                    val level = owner.feedback?.value as? DeviceOutput.Level
+                    if (lane != null && level != null && at >= 2000) {
+                        val e = lane.envelope
+                        val rest =
+                            e.cyclic &&
+                                (slice.vibrationMillis % (e.periodSeconds * 1000)) >=
+                                    e.beatMillis * e.beats
+                        lane.feedback.observe(owner.device.id, level.level.value, rest)
+                    }
                     if (batch.holdRevision >= 0 && at >= batch.handoffMillis) {
                         val settled =
                             at >= batch.settledMillis &&
@@ -101,6 +109,7 @@ internal class TimedPlayback(
                             settled,
                         )
                     }
+                }
                 WriteResult.Stale -> if (!isCurrent(owner)) return
                 WriteResult.Uncertain -> return
             }
@@ -129,5 +138,3 @@ internal class TimedPlayback(
             active.owners[owner.device.id] === owner
     }
 }
-
-internal data class VibrationLane(val envelope: VibrationEnvelope, val since: Duration)

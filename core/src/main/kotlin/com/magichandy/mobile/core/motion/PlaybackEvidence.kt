@@ -48,6 +48,7 @@ internal class PlaybackEvidence(
         batch: MotionBatch,
         origin: Duration,
         margin: Long?,
+        pace: AppliedPace?,
     ) {
         val now = clock.elapsed()
         current.update { s ->
@@ -82,6 +83,13 @@ internal class PlaybackEvidence(
                 )
             s.copy(
                 acceptedMotion = tracks,
+                appliedPace =
+                    pace?.takeIf {
+                        it.request === s.score &&
+                            !s.edgeRequested &&
+                            batch.targetRevision == s.edgeRevision &&
+                            batch.handoffMillis <= end
+                    },
                 acceptedOrigin = origin,
                 acceptedTailMillis = end,
                 refillMarginMillis = margin,
