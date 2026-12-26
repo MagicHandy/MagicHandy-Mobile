@@ -825,4 +825,12 @@
     <string name="shelf_unavailable">Edge unavailable</string>
     <string name="shelf_show">Show hold adjustments</string>
     <string name="shelf_hide">Hide hold adjustments</string>
+    <string name="fault_intiface_removed">Intiface removed a selected device. Check its connection in Devices.</string>
+    <string name="fault_intiface_session">The Intiface connection ended. Check the bridge and reconnect in Devices.</string>
+    <string name="start_test_active">A motor test is running. Wait for it to finish or tap Stop.</string>
+    <string name="start_vibration_lost">The vibrator disconnected. Reconnect it in Devices.</string>
+    <string name="start_vibration_zero">The vibrator cannot start at zero. Check its level and Max in Devices.</string>
+    <string name="start_vibration_step">Max is below one motor step. Check the vibrator settings.</string>
+    <string name="auto_plan_retry">No usable motion plan. Retrying in %1$d s.</string>
+    <string name="auto_frequency_advanced">Higher favors more frequent changes. Advanced can choose 4 seconds to 5 minutes at any level. Short intervals use more model requests.</string>
 </resources>
