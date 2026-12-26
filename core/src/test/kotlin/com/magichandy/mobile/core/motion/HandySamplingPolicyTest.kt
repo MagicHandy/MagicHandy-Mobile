@@ -3,10 +3,14 @@ package com.magichandy.mobile.core.motion
 import com.magichandy.mobile.core.api.ConnectionKind
 import com.magichandy.mobile.core.api.DeviceFamily
 import com.magichandy.mobile.core.api.DeviceId
+import com.magichandy.mobile.core.chat.edited
+import com.magichandy.mobile.core.chat.modelObject
 import com.magichandy.mobile.core.ports.DeviceRef
 import com.magichandy.mobile.core.score.GestureScore
+import com.magichandy.mobile.core.score.LayerAxis
 import com.magichandy.mobile.core.score.LayeredScore
 import com.magichandy.mobile.core.score.PhraseGroup
+import com.magichandy.mobile.core.score.newLayeredScore
 import java.security.MessageDigest
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -323,5 +327,57 @@ internal class HandySamplingPolicyTest {
         for (t in plan.knotTimes(0, plan.periodMillis * 3)) assertTrue(
             t in plan.knotTimes(t, t + 1)
         )
+    }
+
+    @Test
+    fun `unsent probes never interrupt high speed Standard drift`() {
+        val model = HandyModel.Standard
+        val old = LayeredScore(speed = 100, paceVariation = 12)
+        val previous =
+            old.copy(
+                layers =
+                    old.layers.map { if (it.axis == LayerAxis.Pace) it.copy(amount = 20) else it }
+            )
+        val cases =
+            listOf(1u, 4u, 17u, 27u).map { previous.copy(seed = it) } +
+                newLayeredScore(100, 731u).copy(cycles = 16)
+        for (score in cases) {
+            val timeline = ScoreTimeline(100, model, PlaybackPosition())
+            assertTrue(timeline.install(score, assertNotNull(compileScore(score, model)), 0, 0))
+            val sampler = timeline.bufferedSampler(listOf(cloud))
+            val frames = buildList {
+                while (sampler.nextSampleMillis <= 300000) addAll(sampler.nextChunk())
+            }
+            assertTrue(
+                frames.map { it.timeMillis }.toSet().containsAll(timeline.knotTimes(0, 300001))
+            )
+            for ((a, b) in frames.zipWithNext()) {
+                val dt = b.timeMillis - a.timeMillis
+                val travel = b.position.value - a.position.value
+                assertTrue(dt > 0 && 1000.0 * abs(travel) / dt <= model.travelRate(100) + 1e-7)
+                for (at in a.timeMillis..b.timeMillis) {
+                    val x = a.position.value + travel * (at - a.timeMillis).toDouble() / dt
+                    assertTrue(
+                        abs(timeline.sampleAt(at).position - x) <=
+                            precisePositionTolerance + .500001
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `the compiled full and short mix contains real full travel in both directions`() {
+        for (side in listOf("tip", "base")) {
+            val score = LayeredScore().edited(modelObject("""{"geometry":"full_and_$side"}"""))
+            val plan = assertNotNull(compileScore(score, HandyModel.Original))
+            val turns =
+                plan.knotTimes(0, plan.periodMillis).sorted().map { plan.sampleAt(it).position }
+            val travel = turns.zipWithNext { a, b -> b - a }
+            assertTrue(travel.any { it >= 89.9 })
+            assertTrue(travel.any { it <= -89.9 })
+            assertTrue(travel.any { abs(it) < 30 })
+            assertTrue(plan.fittedSpeed(HandyModel.Original) in 0.0..25.1)
+        }
     }
 }
